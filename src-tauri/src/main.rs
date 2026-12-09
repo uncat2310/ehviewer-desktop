@@ -106,6 +106,14 @@ fn apply_window_theme(app: &AppHandle, theme_pref: &str, reader_active: bool) {
     };
     #[cfg(target_os = "windows")]
     win_chrome::apply(&win, is_dark, reader_active);
+    let bg = if reader_active {
+        tauri::window::Color(10, 11, 14, 255)
+    } else if is_dark {
+        tauri::window::Color(16, 18, 22, 255)
+    } else {
+        tauri::window::Color(246, 245, 242, 255)
+    };
+    let _ = win.set_background_color(Some(bg));
     if !reader_active && theme_pref == "system" {
         let _ = app.emit("os-theme-changed", if is_dark { "dark" } else { "light" });
     }
@@ -449,6 +457,16 @@ fn sync_reader_chrome(app: AppHandle, state: State<'_, AppState>, reader_active:
 }
 
 #[tauri::command]
+fn show_main_window(app: AppHandle, state: State<'_, AppState>) {
+    let theme_pref = state.config.get_settings().theme;
+    apply_window_theme(&app, &theme_pref, false);
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+#[tauri::command]
 fn cache_stats(state: State<'_, AppState>) -> CacheStats {
     state.cache.stats()
 }
@@ -746,6 +764,19 @@ fn main() {
                         let _ = handle_clone.emit("os-theme-changed", resolved);
                     }
                 });
+                // Safety fallback: ensure main window reveals within 600ms even if frontend delays
+                let fallback_handle = app_handle.clone();
+                let fallback_theme = initial_theme.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                    if let Some(w) = fallback_handle.get_webview_window("main") {
+                        if !w.is_visible().unwrap_or(true) {
+                            apply_window_theme(&fallback_handle, &fallback_theme, false);
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                });
             }
             Ok(())
         })
@@ -766,6 +797,7 @@ fn main() {
             get_settings,
             save_settings,
             sync_reader_chrome,
+            show_main_window,
             cache_stats,
             prune_cache,
             clear_cache,

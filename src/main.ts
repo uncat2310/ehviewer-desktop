@@ -2229,7 +2229,22 @@ async function bootstrap() {
   window.addEventListener('beforeunload', flushReadProgress);
   initContextMenu();
 
-  void loadCatalog(null);
+  // Wait briefly (up to 160ms) for cached homepage to render while window is still hidden,
+  // then reveal atomically with exact synced titlebar & theme (zero flash!)
+  const firstCatalog = loadCatalog(null);
+  await Promise.race([
+    firstCatalog,
+    new Promise<void>((resolve) => window.setTimeout(resolve, 160)),
+  ]);
+  if (!document.querySelector('.app-shell')) {
+    loading = true;
+    renderShell(false, false);
+  }
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      void api.showMainWindow();
+    });
+  });
 }
 
 // ---------- Native Popover Liquid Glass Context Menu ----------

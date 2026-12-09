@@ -93,6 +93,8 @@ export const api = {
   syncReaderChrome: (readerActive: boolean) =>
     invoke<void>('sync_reader_chrome', { readerActive }),
 
+  showMainWindow: () => invoke<void>('show_main_window'),
+
   cacheStats: () => invoke<CacheStats>('cache_stats'),
 
   pruneCache: () => invoke<CacheStats>('prune_cache'),
