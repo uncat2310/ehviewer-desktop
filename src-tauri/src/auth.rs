@@ -375,12 +375,21 @@ pub(crate) async fn write_http_response(
     stream.flush().await
 }
 
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
 fn sync_result_html(ok: bool, msg: &str) -> String {
     let title = if ok {
         "已同步到 EhViewer Desktop"
     } else {
         "未能完成同步"
     };
+    let safe_msg = escape_html(msg);
     let accent = if ok { "#30d158" } else { "#ff453a" };
     let icon_html = if ok { "✓" } else { "!" };
         let auto_back = if ok {
@@ -395,7 +404,7 @@ fn sync_result_html(ok: bool, msg: &str) -> String {
         .icon{{width:48px;height:48px;margin:0 auto 14px;border-radius:50%;display:grid;place-items:center;font-size:24px;font-weight:700;color:#fff;background:{accent}}}
         h1{{font-size:20px;margin:0 0 10px}}p{{margin:0 0 20px;font-size:14px;line-height:1.6;opacity:.82}}
         button{{border:0;border-radius:9px;padding:9px 18px;font:inherit;font-size:13.5px;font-weight:600;background:#0071e3;color:#fff;cursor:pointer}}
-        </style></head><body><div class="card"><div class="icon">{icon_html}</div><h1>{title}</h1><p>{msg}</p><button onclick="history.back()">返回 E-Hentai</button></div>{auto_back}</body></html>"#
+        </style></head><body><div class="card"><div class="icon">{icon_html}</div><h1>{title}</h1><p>{safe_msg}</p><button onclick="history.back()">返回 E-Hentai</button></div>{auto_back}</body></html>"#
         )
 }
 

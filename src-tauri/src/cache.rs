@@ -18,11 +18,8 @@ use std::{
 use tokio::sync::{Mutex as AsyncMutex, OnceCell, Semaphore};
 use url::Url;
 
-const MAX_THUMB_MEM_BYTES: usize = 24 * 1024 * 1024;
-const MAX_PAGE_MEM_BYTES: usize = 56 * 1024 * 1024;
 const MAX_RUNTIMES: usize = 32;
-const META_CACHE_TTL: Duration = Duration::from_secs(90);
-const MAX_META_ENTRIES: usize = 24;
+const MAX_META_ENTRIES: usize = 64;
 
 #[derive(Clone)]
 pub struct CachedImage {
@@ -94,6 +91,18 @@ impl MemoryLru {
         self.order.clear();
         self.total_bytes = 0;
     }
+
+    fn set_limit(&mut self, max_bytes: usize) {
+        self.max_bytes = max_bytes.max(4 * 1024 * 1024);
+        while self.total_bytes > self.max_bytes {
+            let Some(evict_key) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.map.remove(&evict_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len());
+            }
+        }
+    }
 }
 
 struct TtlMap<T> {
@@ -111,10 +120,10 @@ impl<T: Clone> Default for TtlMap<T> {
 }
 
 impl<T: Clone> TtlMap<T> {
-    fn get(&mut self, key: &str) -> Option<T> {
+    fn get(&mut self, key: &str, ttl: Duration) -> Option<T> {
         let now = Instant::now();
         if let Some((ts, val)) = self.map.get(key) {
-            if now.duration_since(*ts) <= META_CACHE_TTL {
+            if now.duration_since(*ts) <= ttl {
                 return Some(val.clone());
             }
         }
@@ -184,6 +193,7 @@ pub struct ImageCacheEngine {
     config: Arc<ConfigStore>,
     cache_pages_dir: PathBuf,
     cache_thumbs_dir: PathBuf,
+    cache_meta_dir: PathBuf,
     downloads_dir: PathBuf,
     thumb_mem: Mutex<MemoryLru>,
     page_mem: Mutex<MemoryLru>,
@@ -195,7 +205,7 @@ pub struct ImageCacheEngine {
     inflight_thumbs: Mutex<HashMap<String, InflightCell>>,
     inflight_overviews: Mutex<HashMap<(u64, usize), OverviewCell>>,
     inflight_details: Mutex<HashMap<String, DetailCell>>,
-    disk_writer: mpsc::SyncSender<(PathBuf, Arc<Vec<u8>>)>,
+    disk_writer: mpsc::SyncSender<(PathBuf, Arc<Vec<u8>>, bool)>,
     /// Dedicated high-concurrency pool for homepage covers & detail preview sprites over HTTP/2
     thumb_slots: Arc<Semaphore>,
     /// Dedicated pool for active user-facing full-resolution reader pages
@@ -212,20 +222,22 @@ impl ImageCacheEngine {
     ) -> Result<Self, String> {
         let cache_pages_dir = data_dir.join("cache").join("pages");
         let cache_thumbs_dir = data_dir.join("cache").join("thumbs");
+        let cache_meta_dir = data_dir.join("cache").join("meta");
         let downloads_dir = data_dir.join("downloads");
         fs::create_dir_all(&cache_pages_dir).map_err(|e| format!("创建页面缓存目录失败：{e}"))?;
         fs::create_dir_all(&cache_thumbs_dir)
             .map_err(|e| format!("创建缩略图缓存目录失败：{e}"))?;
+        fs::create_dir_all(&cache_meta_dir).map_err(|e| format!("创建元数据缓存目录失败：{e}"))?;
         fs::create_dir_all(&downloads_dir).map_err(|e| format!("创建下载目录失败：{e}"))?;
 
         // Single dedicated background disk-writer thread:
-        // keeps hot image responses 0ms disk-wait while coalescing disk writes safely.
-        let (tx, rx) = mpsc::sync_channel::<(PathBuf, Arc<Vec<u8>>)>(128);
+        // keeps hot image & metadata responses 0ms disk-wait while coalescing writes safely.
+        let (tx, rx) = mpsc::sync_channel::<(PathBuf, Arc<Vec<u8>>, bool)>(192);
         std::thread::Builder::new()
             .name("eh-disk-cache".into())
             .spawn(move || {
-                while let Ok((path, bytes)) = rx.recv() {
-                    if path.exists() {
+                while let Ok((path, bytes, overwrite)) = rx.recv() {
+                    if !overwrite && path.exists() {
                         continue;
                     }
                     if let Some(parent) = path.parent() {
@@ -236,15 +248,20 @@ impl ImageCacheEngine {
             })
             .map_err(|e| format!("启动后台缓存写入线程失败：{e}"))?;
 
-        let conc = config.get_settings().concurrency.clamp(2, 10);
+        let settings = config.get_settings();
+        let conc = settings.concurrency.clamp(2, 10);
+        let total_mem = settings.mem_cache_mb.clamp(48, 256) * 1024 * 1024;
+        let thumb_mem_cap = (total_mem * 3) / 10;
+        let page_mem_cap = total_mem - thumb_mem_cap;
         Ok(Self {
             network,
             config,
             cache_pages_dir,
             cache_thumbs_dir,
+            cache_meta_dir,
             downloads_dir,
-            thumb_mem: Mutex::new(MemoryLru::new(MAX_THUMB_MEM_BYTES)),
-            page_mem: Mutex::new(MemoryLru::new(MAX_PAGE_MEM_BYTES)),
+            thumb_mem: Mutex::new(MemoryLru::new(thumb_mem_cap)),
+            page_mem: Mutex::new(MemoryLru::new(page_mem_cap)),
             catalog_cache: Mutex::new(TtlMap::default()),
             detail_cache: Mutex::new(TtlMap::default()),
             runtimes: RwLock::new(HashMap::new()),
@@ -260,21 +277,79 @@ impl ImageCacheEngine {
         })
     }
 
+    pub fn apply_memory_limit(&self, mem_cache_mb: usize) {
+        let total_mem = mem_cache_mb.clamp(48, 256) * 1024 * 1024;
+        let thumb_cap = (total_mem * 3) / 10;
+        let page_cap = total_mem - thumb_cap;
+        if let Ok(mut m) = self.thumb_mem.lock() {
+            m.set_limit(thumb_cap);
+        }
+        if let Ok(mut m) = self.page_mem.lock() {
+            m.set_limit(page_cap);
+        }
+    }
+
+    fn meta_ttl(&self) -> Duration {
+        Duration::from_secs(self.config.get_settings().meta_cache_minutes.clamp(1, 120) * 60)
+    }
+
+    fn meta_disk_path(&self, prefix: &str, key: &str) -> PathBuf {
+        self.cache_meta_dir
+            .join(format!("{prefix}_{:016x}.json", fnv1a64(key.as_bytes())))
+    }
+
+    fn read_disk_meta<T: serde::de::DeserializeOwned>(&self, path: &Path, ttl: Duration) -> Option<T> {
+        let meta = fs::metadata(path).ok()?;
+        let modified = meta.modified().ok()?;
+        let age = std::time::SystemTime::now().duration_since(modified).ok()?;
+        if age > ttl {
+            return None;
+        }
+        let bytes = fs::read(path).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
     pub fn get_cached_catalog(&self, key: &str) -> Option<Catalog> {
-        self.catalog_cache.lock().ok()?.get(key)
+        let ttl = self.meta_ttl();
+        if let Some(hit) = self.catalog_cache.lock().ok()?.get(key, ttl) {
+            return Some(hit);
+        }
+        let path = self.meta_disk_path("c", key);
+        let disk_hit: Catalog = self.read_disk_meta(&path, ttl)?;
+        if let Ok(mut c) = self.catalog_cache.lock() {
+            c.insert(key.to_string(), disk_hit.clone());
+        }
+        Some(disk_hit)
     }
 
     pub fn put_cached_catalog(&self, key: String, cat: Catalog) {
+        if let Ok(bytes) = serde_json::to_vec(&cat) {
+            let path = self.meta_disk_path("c", &key);
+            let _ = self.disk_writer.try_send((path, Arc::new(bytes), true));
+        }
         if let Ok(mut c) = self.catalog_cache.lock() {
             c.insert(key, cat);
         }
     }
 
     pub fn get_cached_detail(&self, key: &str) -> Option<Detail> {
-        self.detail_cache.lock().ok()?.get(key)
+        let ttl = self.meta_ttl();
+        if let Some(hit) = self.detail_cache.lock().ok()?.get(key, ttl) {
+            return Some(hit);
+        }
+        let path = self.meta_disk_path("d", key);
+        let disk_hit: Detail = self.read_disk_meta(&path, ttl)?;
+        if let Ok(mut c) = self.detail_cache.lock() {
+            c.insert(key.to_string(), disk_hit.clone());
+        }
+        Some(disk_hit)
     }
 
     pub fn put_cached_detail(&self, key: String, detail: Detail) {
+        if let Ok(bytes) = serde_json::to_vec(&detail) {
+            let path = self.meta_disk_path("d", &key);
+            let _ = self.disk_writer.try_send((path, Arc::new(bytes), true));
+        }
         if let Ok(mut c) = self.detail_cache.lock() {
             c.insert(key, detail);
         }
@@ -300,6 +375,10 @@ impl ImageCacheEngine {
         }
         if let Ok(mut c) = self.detail_cache.lock() {
             c.clear();
+        }
+        if self.cache_meta_dir.exists() {
+            let _ = fs::remove_dir_all(&self.cache_meta_dir);
+            let _ = fs::create_dir_all(&self.cache_meta_dir);
         }
     }
 
@@ -392,7 +471,7 @@ impl ImageCacheEngine {
     }
 
     fn enqueue_disk_write(&self, bin_path: PathBuf, bytes: Arc<Vec<u8>>) {
-        let _ = self.disk_writer.try_send((bin_path, bytes));
+        let _ = self.disk_writer.try_send((bin_path, bytes, false));
     }
 
     pub fn is_page_cached(&self, gid: u64, page: usize) -> bool {
@@ -412,12 +491,45 @@ impl ImageCacheEngine {
     }
 
     pub fn cached_pages_list(&self, gid: u64, total: usize) -> Vec<usize> {
-        let mut out = Vec::new();
-        for page in 1..=total.min(5000) {
-            if self.is_page_cached(gid, page) {
-                out.push(page);
+        let cap = total.min(5000);
+        let mut found = HashSet::new();
+
+        // 1. Check RAM pages (O(N_mem), zero syscalls)
+        let prefix = format!("p:{gid}:");
+        if let Ok(mem) = self.page_mem.lock() {
+            for k in mem.map.keys() {
+                if let Some(rest) = k.strip_prefix(&prefix) {
+                    if let Ok(p) = rest.parse::<usize>() {
+                        if p >= 1 && p <= cap {
+                            found.insert(p);
+                        }
+                    }
+                }
             }
         }
+
+        // 2. Single directory listing for downloads & page cache instead of 2*total stat() calls
+        for dir in [
+            self.downloads_dir.join(gid.to_string()),
+            self.cache_pages_dir.join(gid.to_string()),
+        ] {
+            if let Ok(entries) = fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    if let Some(name) = entry.file_name().to_str() {
+                        if let Some(stem) = name.strip_suffix(".bin") {
+                            if let Ok(p) = stem.parse::<usize>() {
+                                if p >= 1 && p <= cap {
+                                    found.insert(p);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut out: Vec<usize> = found.into_iter().collect();
+        out.sort_unstable();
         out
     }
 
@@ -917,7 +1029,8 @@ impl ImageCacheEngine {
 
     pub fn stats(&self) -> CacheStats {
         let (disk_bytes, disk_files) = dir_size_count(&self.cache_pages_dir)
-            .add(dir_size_count(&self.cache_thumbs_dir));
+            .add(dir_size_count(&self.cache_thumbs_dir))
+            .add(dir_size_count(&self.cache_meta_dir));
         let (tb, tc) = self
             .thumb_mem
             .lock()
@@ -958,7 +1071,7 @@ impl ImageCacheEngine {
         let limit_bytes = self.config.get_settings().cache_limit_mb * 1024 * 1024;
         let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
         let mut total = 0u64;
-        for root in [&self.cache_pages_dir, &self.cache_thumbs_dir] {
+        for root in [&self.cache_pages_dir, &self.cache_thumbs_dir, &self.cache_meta_dir] {
             collect_files(root, &mut files, &mut total);
         }
         if total <= limit_bytes {

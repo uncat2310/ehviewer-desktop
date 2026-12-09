@@ -102,6 +102,8 @@ export interface AppSettings {
   fit_mode: 'contain' | 'width' | 'original';
   theme: 'dark' | 'light' | 'system';
   cache_limit_mb: number;
+  mem_cache_mb: number;
+  meta_cache_minutes: number;
 }
 
 export interface CacheStats {

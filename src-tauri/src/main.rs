@@ -415,14 +415,29 @@ fn save_settings(
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    let old_proxy = state.config.get_settings().proxy_url;
+    let old = state.config.get_settings();
     let saved = state.config.save_settings(settings)?;
-    if saved.proxy_url != old_proxy {
+    if saved.proxy_url != old.proxy_url {
         state.network.rebuild_client()?;
         state.cache.clear_metadata_caches();
     }
+    if saved.mem_cache_mb != old.mem_cache_mb {
+        state.cache.apply_memory_limit(saved.mem_cache_mb);
+    }
+    if saved.cache_limit_mb < old.cache_limit_mb {
+        let cache_c = state.cache.clone();
+        tauri::async_runtime::spawn(async move {
+            cache_c.prune_disk_cache_if_needed();
+        });
+    }
     apply_window_theme(&app, &saved.theme, false);
     Ok(saved)
+}
+
+#[tauri::command]
+fn prune_cache(state: State<'_, AppState>) -> CacheStats {
+    state.cache.prune_disk_cache_if_needed();
+    state.cache.stats()
 }
 
 #[tauri::command]
@@ -668,6 +683,7 @@ fn main() {
             save_settings,
             sync_reader_chrome,
             cache_stats,
+            prune_cache,
             clear_cache,
             library_list,
             library_update,

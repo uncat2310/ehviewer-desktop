@@ -1001,6 +1001,32 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   padding: 13px 16px;
   min-height: 50px;
 }
+.inset-row.column {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+.cache-meter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.cache-meter-nums {
+  font-size: 12px;
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+}
+.settings-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.settings-stack {
+  display: grid;
+  gap: 24px;
+}
 .inset-row + .inset-row,
 .inset-row + .sync-band,
 .sync-band + .inset-row { border-top: 1px solid var(--sep); }

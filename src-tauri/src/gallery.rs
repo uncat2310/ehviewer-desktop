@@ -26,7 +26,7 @@ pub struct Gallery {
     pub tags: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Catalog {
     pub galleries: Vec<Gallery>,
     pub next: Option<String>,
@@ -53,7 +53,7 @@ pub struct PreviewItem {
     pub height: Option<u32>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Detail {
     pub gallery: Gallery,
     pub original_title: String,

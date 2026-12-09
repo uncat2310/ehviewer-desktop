@@ -108,12 +108,14 @@ let sidebarCollapsed = false;
 let settings: AppSettings = {
   site: 'public',
   proxy_url: '',
-  preload_count: 5,
-  concurrency: 4,
+  preload_count: 8,
+  concurrency: 6,
   reader_mode: 'single',
   fit_mode: 'contain',
   theme: 'system',
-  cache_limit_mb: 512,
+  cache_limit_mb: 1024,
+  mem_cache_mb: 96,
+  meta_cache_minutes: 15,
 };
 
 let session: SessionSummary = {
@@ -157,7 +159,15 @@ let lastViewKey = '';
 let pendingProgress: { gallery: Gallery; page: number; total: number } | null = null;
 let progressSaveTimer: number | null = null;
 let hoverPrefetchTimer: number | null = null;
+let skeletonTimer: number | null = null;
 const prefetchedDetailUrls = new Set<string>();
+
+function clearSkeletonTimer() {
+  if (skeletonTimer !== null) {
+    window.clearTimeout(skeletonTimer);
+    skeletonTimer = null;
+  }
+}
 
 let entries = new Map<string, Entry>();
 let downloads = new Map<number, DownloadItem>();
@@ -278,15 +288,21 @@ function excludedCatMask(): number {
   return mask;
 }
 
-// ---------- Data Loaders ----------
+// ---------- Data Loaders (Zero-flicker deferred skeleton on fast cache hits) ----------
 async function loadCatalog(nextCursor: string | null = null, forceRefresh = false) {
   const seq = ++requestSeq;
+  clearSkeletonTimer();
   if (!isFeedSection(section)) section = 'front';
   view = section;
   cursor = nextCursor;
-  loading = true;
   errorText = '';
-  renderShell(false, false);
+  // Defer skeleton 140ms so cached/fast loads swap in one single smooth frame with zero flash
+  skeletonTimer = window.setTimeout(() => {
+    if (seq === requestSeq) {
+      loading = true;
+      renderShell(false, false);
+    }
+  }, 140);
   try {
     const data = await api.catalog({
       site: settings.site,
@@ -303,6 +319,7 @@ async function loadCatalog(nextCursor: string | null = null, forceRefresh = fals
     errorText = errMsg(e);
   } finally {
     if (seq === requestSeq) {
+      clearSkeletonTimer();
       loading = false;
       renderShell(false, true);
     }
@@ -311,15 +328,20 @@ async function loadCatalog(nextCursor: string | null = null, forceRefresh = fals
 
 async function openDetail(url: string, overviewPage = 0, forceRefresh = false) {
   const seq = ++requestSeq;
+  clearSkeletonTimer();
   if (view !== 'detail' && view !== 'reader') {
     savedScroll = document.querySelector('#content-scroller')?.scrollTop ?? 0;
   }
   detailUrl = url;
   if (overviewPage === 0) detail = null;
   view = 'detail';
-  loading = true;
   errorText = '';
-  renderShell(false, false);
+  skeletonTimer = window.setTimeout(() => {
+    if (seq === requestSeq) {
+      loading = true;
+      renderShell(false, false);
+    }
+  }, 140);
   try {
     const data = await api.detail(url, overviewPage, forceRefresh);
     if (seq !== requestSeq) return;
@@ -329,6 +351,7 @@ async function openDetail(url: string, overviewPage = 0, forceRefresh = false) {
     errorText = errMsg(e);
   } finally {
     if (seq === requestSeq) {
+      clearSkeletonTimer();
       loading = false;
       renderShell(false, overviewPage === 0);
     }
@@ -785,68 +808,123 @@ function renderSettingsView(): string {
       </div>
     </section>
 
-    <form id="settings-all-form" class="group-section">
-      <div class="group-label">网络加速与阅读偏好</div>
-      <div class="inset-card">
-        <div class="inset-row">
-          <div class="row-copy">
-            <span class="row-title">外观主题</span>
-            <span class="row-desc">随时切换浅色、深色或跟随 Windows 系统外观</span>
+    <form id="settings-all-form" class="settings-stack">
+      <section class="group-section">
+        <div class="group-label">外观与阅读</div>
+        <div class="inset-card">
+          <div class="inset-row">
+            <div class="row-copy">
+              <span class="row-title">外观主题</span>
+              <span class="row-desc">随时切换浅色、深色或跟随 Windows 系统外观</span>
+            </div>
+            <div class="segmented" role="group" aria-label="外观主题">
+              <button type="button" class="seg-btn ${settings.theme === 'system' ? 'active' : ''}" aria-pressed="${settings.theme === 'system'}" data-theme-choice="system">跟随系统</button>
+              <button type="button" class="seg-btn ${settings.theme === 'light' ? 'active' : ''}" aria-pressed="${settings.theme === 'light'}" data-theme-choice="light">浅色</button>
+              <button type="button" class="seg-btn ${settings.theme === 'dark' ? 'active' : ''}" aria-pressed="${settings.theme === 'dark'}" data-theme-choice="dark">深色</button>
+            </div>
           </div>
-          <div class="segmented" role="group" aria-label="外观主题">
-            <button type="button" class="seg-btn ${settings.theme === 'system' ? 'active' : ''}" aria-pressed="${settings.theme === 'system'}" data-theme-choice="system">跟随系统</button>
-            <button type="button" class="seg-btn ${settings.theme === 'light' ? 'active' : ''}" aria-pressed="${settings.theme === 'light'}" data-theme-choice="light">浅色</button>
-            <button type="button" class="seg-btn ${settings.theme === 'dark' ? 'active' : ''}" aria-pressed="${settings.theme === 'dark'}" data-theme-choice="dark">深色</button>
+          <div class="inset-row">
+            <div class="row-copy">
+              <label class="row-title" for="s-reader-mode">默认阅读与缩放</label>
+              <span class="row-desc">单页/双页支持滚轮翻页，阅读器顶部也可随时切换</span>
+            </div>
+            <div class="actions">
+              <select id="s-reader-mode" name="reader_mode" class="ui-select" style="min-width:136px">
+                <option value="single" ${settings.reader_mode === 'single' ? 'selected' : ''}>单页</option>
+                <option value="double-rtl" ${settings.reader_mode === 'double-rtl' ? 'selected' : ''}>双页 · 日漫</option>
+                <option value="double-ltr" ${settings.reader_mode === 'double-ltr' ? 'selected' : ''}>双页 · 左至右</option>
+                <option value="webtoon" ${settings.reader_mode === 'webtoon' ? 'selected' : ''}>条漫长图</option>
+              </select>
+              <select id="s-fit-mode" name="fit_mode" class="ui-select" style="min-width:116px">
+                <option value="contain" ${settings.fit_mode === 'contain' ? 'selected' : ''}>适应窗口</option>
+                <option value="width" ${settings.fit_mode === 'width' ? 'selected' : ''}>适应宽度</option>
+                <option value="original" ${settings.fit_mode === 'original' ? 'selected' : ''}>原始尺寸</option>
+              </select>
+            </div>
+          </div>
+          <div class="inset-row">
+            <div class="row-copy">
+              <label class="row-title" for="s-proxy">自定义代理（可选）</label>
+              <span class="row-desc">留空跟随系统代理 / TUN；支持 HTTP 与 SOCKS5</span>
+            </div>
+            <input id="s-proxy" name="proxy_url" class="field-control" type="text" placeholder="http://127.0.0.1:7890" value="${esc(settings.proxy_url)}" />
           </div>
         </div>
-        <div class="inset-row">
-          <div class="row-copy">
-            <label class="row-title" for="s-proxy">自定义代理（可选）</label>
-            <span class="row-desc">留空跟随系统代理 / TUN；支持 HTTP 与 SOCKS5</span>
-          </div>
-          <input id="s-proxy" name="proxy_url" class="field-control" type="text" placeholder="http://127.0.0.1:7890" value="${esc(settings.proxy_url)}" />
-        </div>
-        <div class="inset-row">
-          <div class="row-copy">
-            <label class="row-title" for="s-preload">后台预加载页数 / 并发数</label>
-            <span class="row-desc">打开画廊详情即自动预热首 4 页，阅读中后台并发预载后续页面</span>
-          </div>
-          <div class="actions">
-            <input id="s-preload" name="preload_count" class="field-control narrow" type="number" min="0" max="15" value="${settings.preload_count}" aria-label="预加载页数" title="预加载页数 (0-15)" />
-            <input id="s-conc" name="concurrency" class="field-control narrow" type="number" min="1" max="10" value="${settings.concurrency}" aria-label="并发线程数" title="并发线程数 (1-10)" />
-          </div>
-        </div>
-        <div class="inset-row">
-          <div class="row-copy">
-            <label class="row-title" for="s-reader-mode">默认阅读与缩放</label>
-            <span class="row-desc">单页/双页支持滚轮翻页，阅读器顶部也可随时切换</span>
-          </div>
-          <div class="actions">
-            <select id="s-reader-mode" name="reader_mode" class="ui-select" style="min-width:136px">
-              <option value="single" ${settings.reader_mode === 'single' ? 'selected' : ''}>单页</option>
-              <option value="double-rtl" ${settings.reader_mode === 'double-rtl' ? 'selected' : ''}>双页 · 日漫</option>
-              <option value="double-ltr" ${settings.reader_mode === 'double-ltr' ? 'selected' : ''}>双页 · 左至右</option>
-              <option value="webtoon" ${settings.reader_mode === 'webtoon' ? 'selected' : ''}>条漫长图</option>
+      </section>
+
+      <section class="group-section">
+        <div class="group-label">缓存与性能</div>
+        <div class="inset-card">
+          <div class="inset-row">
+            <div class="row-copy">
+              <label class="row-title" for="s-meta-ttl">列表与详情缓存时长</label>
+              <span class="row-desc">减少切换标签、返回列表及重开软件时的重复加载；点刷新可随时强制拉取最新</span>
+            </div>
+            <select id="s-meta-ttl" name="meta_cache_minutes" class="ui-select" style="min-width:136px">
+              <option value="5" ${settings.meta_cache_minutes === 5 ? 'selected' : ''}>5 分钟</option>
+              <option value="15" ${settings.meta_cache_minutes === 15 ? 'selected' : ''}>15 分钟（推荐）</option>
+              <option value="30" ${settings.meta_cache_minutes === 30 ? 'selected' : ''}>30 分钟</option>
+              <option value="60" ${settings.meta_cache_minutes === 60 ? 'selected' : ''}>60 分钟</option>
             </select>
-            <select id="s-fit-mode" name="fit_mode" class="ui-select" style="min-width:116px">
-              <option value="contain" ${settings.fit_mode === 'contain' ? 'selected' : ''}>适应窗口</option>
-              <option value="width" ${settings.fit_mode === 'width' ? 'selected' : ''}>适应宽度</option>
-              <option value="original" ${settings.fit_mode === 'original' ? 'selected' : ''}>原始尺寸</option>
+          </div>
+          <div class="inset-row">
+            <div class="row-copy">
+              <label class="row-title" for="s-disk-cap">磁盘缓存上限</label>
+              <span class="row-desc">超限时自动清理最久未读图片与列表缓存，不影响离线下载</span>
+            </div>
+            <select id="s-disk-cap" name="cache_limit_mb" class="ui-select" style="min-width:136px">
+              <option value="256" ${settings.cache_limit_mb === 256 ? 'selected' : ''}>256 MB</option>
+              <option value="512" ${settings.cache_limit_mb === 512 ? 'selected' : ''}>512 MB</option>
+              <option value="1024" ${settings.cache_limit_mb === 1024 ? 'selected' : ''}>1 GB（推荐）</option>
+              <option value="2048" ${settings.cache_limit_mb === 2048 ? 'selected' : ''}>2 GB</option>
+              <option value="4096" ${settings.cache_limit_mb === 4096 ? 'selected' : ''}>4 GB</option>
             </select>
           </div>
-        </div>
-        <div class="inset-row">
-          <div class="row-copy">
-            <span class="row-title">本地图片缓存</span>
-            <span class="row-desc">磁盘 ${formatBytes(cacheStatsData.disk_bytes)}（${cacheStatsData.disk_files} 项） · 内存 ${formatBytes(cacheStatsData.memory_bytes)}</span>
+          <div class="inset-row">
+            <div class="row-copy">
+              <label class="row-title" for="s-mem-cap">内存缓存上限</label>
+              <span class="row-desc">封面与阅读页直驻内存，二次访问 0.05ms 秒开</span>
+            </div>
+            <select id="s-mem-cap" name="mem_cache_mb" class="ui-select" style="min-width:136px">
+              <option value="64" ${settings.mem_cache_mb === 64 ? 'selected' : ''}>64 MB（省内存）</option>
+              <option value="96" ${settings.mem_cache_mb === 96 ? 'selected' : ''}>96 MB（推荐）</option>
+              <option value="192" ${settings.mem_cache_mb === 192 ? 'selected' : ''}>192 MB（流畅）</option>
+            </select>
           </div>
-          <div class="actions">
-            <button type="button" class="btn ${armedDestructive === 'clear-cache' ? 'destructive armed' : ''}" data-action="clear-cache">${
-              armedDestructive === 'clear-cache' ? '确认清空？' : '清空缓存'
-            }</button>
-            <button type="submit" class="btn prominent">保存设置</button>
+          <div class="inset-row">
+            <div class="row-copy">
+              <label class="row-title" for="s-preload">后台预加载页数 / 并发数</label>
+              <span class="row-desc">打开画廊详情自动预热首页与缩略图，阅读及离线下载并发拉取</span>
+            </div>
+            <div class="actions">
+              <input id="s-preload" name="preload_count" class="field-control narrow" type="number" min="0" max="15" value="${settings.preload_count}" aria-label="预加载页数" title="预加载页数 (0-15)" />
+              <input id="s-conc" name="concurrency" class="field-control narrow" type="number" min="1" max="10" value="${settings.concurrency}" aria-label="并发线程数" title="并发线程数 (1-10)" />
+            </div>
           </div>
+          ${(() => {
+            const limitBytes = Math.max(1, settings.cache_limit_mb) * 1024 * 1024;
+            const diskPct = Math.min(100, Math.round((cacheStatsData.disk_bytes / limitBytes) * 100));
+            return `<div class="inset-row column">
+              <div class="cache-meter-head">
+                <span class="row-title">当前缓存占用</span>
+                <span class="cache-meter-nums">磁盘 ${formatBytes(cacheStatsData.disk_bytes)} / ${settings.cache_limit_mb >= 1024 ? `${(settings.cache_limit_mb / 1024).toFixed(0)} GB` : `${settings.cache_limit_mb} MB`}（${cacheStatsData.disk_files} 项） · 内存 ${formatBytes(cacheStatsData.memory_bytes)} / ${settings.mem_cache_mb} MB</span>
+              </div>
+              <div class="progress-bar" role="progressbar" aria-label="磁盘缓存占比" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${diskPct}">
+                <div class="progress-bar-fill" style="width:${diskPct}%"></div>
+              </div>
+              <div class="actions" style="justify-content:flex-end">
+                <button type="button" class="btn" data-action="prune-cache">按上限整理</button>
+                <button type="button" class="btn ${armedDestructive === 'clear-cache' ? 'destructive armed' : ''}" data-action="clear-cache">${
+                  armedDestructive === 'clear-cache' ? '确认清空？' : '清空缓存'
+                }</button>
+              </div>
+            </div>`;
+          })()}
         </div>
+      </section>
+
+      <div class="settings-footer">
+        <button type="submit" class="btn prominent">保存设置</button>
       </div>
     </form>
   </div>
@@ -1397,12 +1475,16 @@ app.addEventListener('submit', async (event) => {
         concurrency: Number(fd.get('concurrency') ?? 6),
         reader_mode: String(fd.get('reader_mode') ?? 'single') as AppSettings['reader_mode'],
         fit_mode: String(fd.get('fit_mode') ?? 'contain') as AppSettings['fit_mode'],
+        cache_limit_mb: Number(fd.get('cache_limit_mb') ?? 1024),
+        mem_cache_mb: Number(fd.get('mem_cache_mb') ?? 96),
+        meta_cache_minutes: Number(fd.get('meta_cache_minutes') ?? 15),
       });
+      cacheStatsData = await api.cacheStats();
       settingsNotice = { kind: 'ok', text: '设置已保存并立即生效。' };
-      renderShell();
+      renderShell(false, false);
     } catch (e) {
       settingsNotice = { kind: 'error', text: errMsg(e) };
-      renderShell();
+      renderShell(false, false);
     }
   } else if (form.id === 'cookie-import-form') {
     const dialog = document.querySelector<HTMLDialogElement>('#cookie-modal');
@@ -1661,23 +1743,6 @@ app.addEventListener('click', async (event) => {
         }
       }
       break;
-    case 'import-clipboard':
-      try {
-        const clip = await navigator.clipboard.readText();
-        if (!clip.trim()) {
-          showStatus('剪贴板为空，请先复制 E-Hentai Cookie 字符串。');
-          break;
-        }
-        session = await api.importCookies({ rawCookie: clip });
-        settingsNotice = {
-          kind: session.has_igneous ? 'ok' : 'warn',
-          text: session.ex_message || '已从剪贴板导入 Cookie！',
-        };
-        renderShell();
-      } catch (e) {
-        showStatus(errMsg(e));
-      }
-      break;
     case 'open-login':
       try {
         await api.openLogin(false);
@@ -1726,21 +1791,23 @@ app.addEventListener('click', async (event) => {
       }
       break;
     }
-    case 'refresh-cache-stats':
-      cacheStatsData = await api.cacheStats();
-      renderShell();
+    case 'prune-cache':
+      cacheStatsData = await api.pruneCache();
+      showStatus('已按设定上限整理完成。');
+      renderShell(false, false);
       break;
     case 'clear-cache':
       if (armedDestructive !== 'clear-cache') {
         armDestructive('clear-cache');
-        renderShell();
+        renderShell(false, false);
         break;
       }
       clearArmedDestructive();
       cacheStatsData = await api.clearCache();
       predecodedUrls.clear();
-      showStatus('图片缓存已清空（离线下载完整保留）。');
-      renderShell();
+      prefetchedDetailUrls.clear();
+      showStatus('缓存已清空（离线下载完整保留）。');
+      renderShell(false, false);
       break;
     case 'toggle-favorite':
       if (detail) {

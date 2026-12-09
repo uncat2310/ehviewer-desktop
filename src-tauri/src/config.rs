@@ -107,6 +107,10 @@ pub struct AppSettings {
     pub theme: String,
     /// Disk cache size cap in MB
     pub cache_limit_mb: u64,
+    /// In-memory LRU cache ceiling in MB (64..=256)
+    pub mem_cache_mb: usize,
+    /// Catalog & detail metadata cache TTL in minutes (1..=120)
+    pub meta_cache_minutes: u64,
 }
 
 impl Default for AppSettings {
@@ -119,7 +123,9 @@ impl Default for AppSettings {
             reader_mode: "single".to_string(),
             fit_mode: "contain".to_string(),
             theme: "system".to_string(),
-            cache_limit_mb: 512,
+            cache_limit_mb: 1024,
+            mem_cache_mb: 96,
+            meta_cache_minutes: 15,
         }
     }
 }
@@ -178,6 +184,8 @@ impl ConfigStore {
         data.preload_count = data.preload_count.clamp(0, 15);
         data.concurrency = data.concurrency.clamp(1, 10);
         data.cache_limit_mb = data.cache_limit_mb.clamp(64, 8192);
+        data.mem_cache_mb = data.mem_cache_mb.clamp(48, 256);
+        data.meta_cache_minutes = data.meta_cache_minutes.clamp(1, 120);
         data.proxy_url = data.proxy_url.trim().to_string();
         if !matches!(data.site.as_str(), "public" | "private") {
             data.site = "public".to_string();
@@ -192,7 +200,7 @@ impl ConfigStore {
             data.fit_mode = "contain".to_string();
         }
         if !matches!(data.theme.as_str(), "dark" | "light" | "system") {
-            data.theme = "dark".to_string();
+            data.theme = "system".to_string();
         }
         atomic_write_json(&self.settings_path, &data)?;
         if let Ok(mut guard) = self.settings.write() {

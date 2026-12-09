@@ -95,6 +95,8 @@ export const api = {
 
   cacheStats: () => invoke<CacheStats>('cache_stats'),
 
+  pruneCache: () => invoke<CacheStats>('prune_cache'),
+
   clearCache: () => invoke<CacheStats>('clear_cache'),
 
   libraryList: () => invoke<Entry[]>('library_list'),
