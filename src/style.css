@@ -283,7 +283,7 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   scroll-padding-top: 76px;
   scroll-padding-bottom: 32px;
   padding-top: 70px;
-  padding-left: 238px;
+  padding-left: 248px;
   padding-right: 28px;
   padding-bottom: 52px;
   transition: padding-left 220ms var(--ease-out);
@@ -295,8 +295,21 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 }
 
 .content-inner {
-  max-width: 1480px;
+  max-width: 1360px;
   margin: 0 auto;
+}
+
+.centered-column {
+  max-width: 780px;
+  margin-inline: auto;
+}
+
+.centered-column.wide {
+  max-width: 920px;
+}
+
+.centered-column.detail-col {
+  max-width: 1120px;
 }
 
 .view-enter {
@@ -617,6 +630,136 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 }
 .status-toast-close:hover { background: var(--hover); color: var(--label); }
 
+/* ---------- Native Popover Liquid Glass Context Menu (modern-web-guidance: menu) ---------- */
+#ctx-anchor {
+  position: fixed;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+#ctx-menu[popover] {
+  margin: 0;
+  padding: 5px;
+  min-width: 212px;
+  max-width: min(296px, calc(100vw - 16px));
+  border: 1px solid var(--sep);
+  border-radius: 13px;
+  background: var(--glass-sidebar);
+  color: var(--label);
+  -webkit-backdrop-filter: blur(24px) saturate(1.45);
+  backdrop-filter: blur(24px) saturate(1.45);
+  box-shadow: inset 0 1px 0 var(--hairline), var(--shadow-float);
+  position-area: block-end span-inline-end;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  inset: auto;
+}
+
+#ctx-menu[popover].ctx-dark {
+  background: rgba(22, 25, 33, 0.88);
+  color: #f2f4f8;
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 18px 44px rgba(0, 0, 0, 0.56);
+  color-scheme: dark;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #ctx-menu[popover] {
+    opacity: 0;
+    translate: 0 -4px;
+    transition: opacity, translate, display, overlay;
+    transition-duration: 140ms;
+    transition-timing-function: var(--ease-out);
+    transition-behavior: allow-discrete;
+  }
+  #ctx-menu[popover]:popover-open {
+    opacity: 1;
+    translate: 0 0;
+    transition-duration: 100ms;
+    @starting-style {
+      opacity: 0;
+      translate: 0 -4px;
+    }
+  }
+}
+
+.ctx-list {
+  display: grid;
+  gap: 2px;
+}
+
+.ctx-list hr {
+  border: 0;
+  border-top: 1px solid var(--sep);
+  margin: 4px 6px;
+}
+
+#ctx-menu.ctx-dark .ctx-list hr {
+  border-top-color: rgba(255, 255, 255, 0.12);
+}
+
+.ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: start;
+  white-space: nowrap;
+  transition: background-color 90ms ease, color 90ms ease;
+}
+
+.ctx-item svg {
+  color: var(--secondary);
+  flex: none;
+}
+
+#ctx-menu.ctx-dark .ctx-item svg {
+  color: #9fa6b5;
+}
+
+.ctx-item:hover,
+.ctx-item:focus-visible {
+  background: var(--active-row);
+  color: var(--accent);
+  outline: none;
+}
+
+.ctx-item:hover svg,
+.ctx-item:focus-visible svg {
+  color: var(--accent);
+}
+
+#ctx-menu.ctx-dark .ctx-item:hover,
+#ctx-menu.ctx-dark .ctx-item:focus-visible {
+  background: rgba(82, 168, 255, 0.22);
+  color: #7cc0ff;
+}
+
+#ctx-menu.ctx-dark .ctx-item:hover svg,
+#ctx-menu.ctx-dark .ctx-item:focus-visible svg {
+  color: #7cc0ff;
+}
+
+.ctx-item.danger {
+  color: var(--danger);
+}
+.ctx-item.danger svg {
+  color: var(--danger);
+}
+.ctx-item.danger:hover,
+.ctx-item.danger:focus-visible {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+}
+
 /* ---------- Buttons (Consistent Shape, Tactile Active Press, Single Prominent CTA) ---------- */
 .btn {
   display: inline-flex;
@@ -706,6 +849,45 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   flex-direction: column;
   gap: 8px;
   min-width: 0;
+}
+
+.gallery-card-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.gallery-card-wrap > .gallery-card {
+  width: 100%;
+}
+.card-remove-btn {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 4;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(14, 16, 22, 0.72);
+  color: #f5f5f7;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transform: scale(0.9);
+  transition: opacity var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out), background-color var(--dur-fast) ease;
+}
+.gallery-card-wrap:hover .card-remove-btn,
+.gallery-card-wrap:focus-within .card-remove-btn {
+  opacity: 1;
+  transform: scale(1);
+}
+.card-remove-btn:hover {
+  background: var(--danger);
+  color: #ffffff;
+}
+.card-remove-btn:active {
+  transform: scale(0.92);
 }
 
 .cover-plate {
@@ -972,7 +1154,7 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 
 /* ---------- Grouped Inset Settings (1px border only, zero nested cards!) ---------- */
 .settings-wrap {
-  max-width: 720px;
+  width: 100%;
   display: grid;
   gap: 24px;
 }
@@ -1195,7 +1377,7 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 .callout.error { border-color: color-mix(in srgb, var(--danger) 45%, transparent); color: var(--danger); }
 
 /* ---------- Downloads List (1px border only) ---------- */
-.download-list { display: grid; gap: 10px; max-width: 860px; }
+.download-list { display: grid; gap: 10px; width: 100%; }
 .download-row {
   display: grid;
   grid-template-columns: 56px minmax(0, 1fr) auto;

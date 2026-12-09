@@ -105,6 +105,33 @@ impl Library {
         atomic_write_json(&self.path, &*entries)?;
         Ok(result)
     }
+
+    pub fn remove_history(&self, url: &str) -> Result<Option<Entry>, String> {
+        let mut entries = self.entries.lock().map_err(|_| "本地书架暂不可用")?;
+        let mut updated = None;
+        if let Some(entry) = entries.get_mut(url) {
+            entry.page = 0;
+            if entry.favorite {
+                updated = Some(entry.clone());
+            } else {
+                entries.remove(url);
+            }
+            atomic_write_json(&self.path, &*entries)?;
+        }
+        Ok(updated)
+    }
+
+    pub fn clear_history(&self) -> Result<Vec<Entry>, String> {
+        let mut entries = self.entries.lock().map_err(|_| "本地书架暂不可用")?;
+        entries.retain(|_, entry| {
+            entry.page = 0;
+            entry.favorite
+        });
+        atomic_write_json(&self.path, &*entries)?;
+        let mut list: Vec<_> = entries.values().cloned().collect();
+        list.sort_by_key(|entry| std::cmp::Reverse(entry.visited));
+        Ok(list)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

@@ -133,6 +133,65 @@ fn parses_pages_without_concatenating_posted_time() {
     assert_eq!(cat.galleries[1].pages, 480);
 }
 
+#[test]
+fn library_history_removal_preserves_favorites() {
+    use crate::gallery::Gallery;
+    use crate::library::Library;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::open(tmp.path().join("library.json")).unwrap();
+    let make_gallery = |gid: u64| Gallery {
+        url: format!("https://e-hentai.org/g/{gid}/abcdef1234/"),
+        gid,
+        token: "abcdef1234".into(),
+        title: format!("Gallery {gid}"),
+        cover: None,
+        category: "Manga".into(),
+        posted: String::new(),
+        pages: 20,
+        rating: 4.5,
+        uploader: String::new(),
+        language: String::new(),
+        tags: vec![],
+    };
+
+    let g1 = make_gallery(101);
+    let g2 = make_gallery(102);
+    let g3 = make_gallery(103);
+    lib.update(g1.clone(), Some(true), Some(5), Some(20)).unwrap();
+    lib.update(g2.clone(), Some(false), Some(8), Some(20)).unwrap();
+    lib.update(g3.clone(), Some(false), Some(3), Some(20)).unwrap();
+
+    // Remove single non-favorite history item -> removed completely
+    assert!(lib.remove_history(&g2.url).unwrap().is_none());
+    assert_eq!(lib.list().unwrap().len(), 2);
+
+    // Clear all history -> g3 removed, g1 kept as favorite with page reset to 0
+    let remaining = lib.clear_history().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].gallery.gid, 101);
+    assert!(remaining[0].favorite);
+    assert_eq!(remaining[0].page, 0);
+}
+
+#[test]
+fn writes_valid_zip_archive_with_utf8_names() {
+    use crate::export::write_zip_entries;
+
+    let mut buf = Vec::new();
+    let img1 = b"\xff\xd8\xff\xe0hello_jpeg_payload";
+    let info = b"Title: \xe6\xb5\x8b\xe8\xaf\x95\xe7\x94\xbb\xe5\xbb\x8a\r\n";
+    let written = write_zip_entries(&mut buf, &[("001.jpg", img1), ("info.txt", info)]).unwrap();
+    assert_eq!(written as usize, buf.len());
+    // Local file header PK\x03\x04
+    assert_eq!(&buf[0..4], b"PK\x03\x04");
+    // End of central directory PK\x05\x06 at tail - 22
+    let eocd = &buf[buf.len() - 22..];
+    assert_eq!(&eocd[0..4], b"PK\x05\x06");
+    // Entry count = 2
+    assert_eq!(u16::from_le_bytes([eocd[8], eocd[9]]), 2);
+}
+
 #[tokio::test]
 async fn loopback_http_reader_handles_split_packet_post_and_text_plain() {
     use crate::auth::{extract_sync_token_and_cookie, read_full_http_request};

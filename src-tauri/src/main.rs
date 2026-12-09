@@ -3,6 +3,7 @@
 mod auth;
 mod cache;
 mod config;
+mod export;
 mod gallery;
 mod library;
 mod net;
@@ -12,6 +13,7 @@ mod tests;
 use auth::{BrowserSyncInfo, SyncServerState};
 use cache::{CacheStats, ImageCacheEngine};
 use config::{AppSettings, ConfigStore, SessionSummary};
+use export::ExportResult;
 use gallery::{
     Catalog, Detail, Gallery, PRIVATE, PUBLIC, gallery_url, parse_gallery_id_token, site_url,
 };
@@ -474,6 +476,16 @@ fn library_update(
 }
 
 #[tauri::command]
+fn library_remove_history(state: State<'_, AppState>, url: String) -> Result<Option<Entry>, String> {
+    state.library.remove_history(&url)
+}
+
+#[tauri::command]
+fn library_clear_history(state: State<'_, AppState>) -> Result<Vec<Entry>, String> {
+    state.library.clear_history()
+}
+
+#[tauri::command]
 fn download_list(state: State<'_, AppState>) -> Vec<DownloadItem> {
     state.downloads.list()
 }
@@ -498,6 +510,78 @@ fn download_pause(app: AppHandle, state: State<'_, AppState>, gid: u64) -> Resul
 #[tauri::command]
 fn download_delete(app: AppHandle, state: State<'_, AppState>, gid: u64) -> Result<(), String> {
     state.downloads.delete(&app, gid)
+}
+
+#[tauri::command]
+async fn export_download_zip(
+    state: State<'_, AppState>,
+    gid: u64,
+) -> Result<Option<ExportResult>, String> {
+    let item = state
+        .downloads
+        .list()
+        .into_iter()
+        .find(|d| d.gallery.gid == gid)
+        .ok_or("未找到该画廊的离线下载记录。")?;
+
+    let safe_name = format!("{} [{}].zip", export::sanitize_filename(&item.gallery.title), gid);
+    let downloads_dir = state.data_dir.join("downloads");
+    let title = item.gallery.title.clone();
+    let url = item.gallery.url.clone();
+    let total = item.total;
+
+    tokio::task::spawn_blocking(move || {
+        let Some(dest) = export::pick_save_file(
+            &safe_name,
+            &[
+                ("ZIP 压缩包 (*.zip)", "*.zip"),
+                ("CBZ 漫画包 (*.cbz)", "*.cbz"),
+            ],
+            "zip",
+        ) else {
+            return Ok(None);
+        };
+        let res = export::export_downloaded_gallery_zip(
+            &downloads_dir,
+            gid,
+            total,
+            &title,
+            &url,
+            &dest,
+        )?;
+        Ok(Some(res))
+    })
+    .await
+    .map_err(|e| format!("导出任务异常：{e}"))?
+}
+
+#[tauri::command]
+async fn save_reader_page(
+    state: State<'_, AppState>,
+    url: String,
+    page: usize,
+    title: String,
+) -> Result<Option<String>, String> {
+    let img = state.cache.get_page(&url, page, false, false).await?;
+    let ext = export::mime_to_ext(&img.mime);
+    let safe_name = format!("{}_p{:03}.{ext}", export::sanitize_filename(&title), page);
+    let bytes = img.bytes.clone();
+
+    tokio::task::spawn_blocking(move || {
+        let filter_pattern = format!("*.{ext}");
+        let filter_label = format!("图片文件 (*.{ext})");
+        let Some(dest) = export::pick_save_file(
+            &safe_name,
+            &[(&filter_label, &filter_pattern), ("所有文件 (*.*)", "*.*")],
+            ext,
+        ) else {
+            return Ok(None);
+        };
+        std::fs::write(&dest, &*bytes).map_err(|e| format!("保存图片失败：{e}"))?;
+        Ok(Some(dest.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| format!("保存任务异常：{e}"))?
 }
 
 fn parse_query_map(uri: &http::Uri) -> HashMap<String, String> {
@@ -687,10 +771,14 @@ fn main() {
             clear_cache,
             library_list,
             library_update,
+            library_remove_history,
+            library_clear_history,
             download_list,
             download_start,
             download_pause,
             download_delete,
+            export_download_zip,
+            save_reader_page,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run EhViewer Desktop");

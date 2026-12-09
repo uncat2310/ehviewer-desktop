@@ -63,6 +63,11 @@ const ICONS: Record<string, string> = {
   moon: '<path d="M20.2 14.4A8.5 8.5 0 1 1 9.6 3.8a6.8 6.8 0 0 0 10.6 10.6Z"/>',
   monitor: '<rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M8.5 20h7M12 16.5V20"/>',
   eyeOff: '<path d="M3 3l18 18M10.6 10.6a2.8 2.8 0 0 0 3.8 3.8M9.9 5.3A9.7 9.7 0 0 1 12 5c6 0 9.5 7 9.5 7a17 17 0 0 1-3.3 4.3M6.2 6.8A16.8 16.8 0 0 0 2.5 12s3.5 7 9.5 7c1.4 0 2.7-.3 3.8-.8"/>',
+  trash: '<path d="M4 7h16M9.5 7V5a1.5 1.5 0 0 1 1.5-1.5h2A1.5 1.5 0 0 1 14.5 5v2m-8 0 .8 11.5a2 2 0 0 0 2 1.8h5.4a2 2 0 0 0 2-1.8L17.5 7"/>',
+  share: '<path d="M4 12v6.5A2 2 0 0 0 6 20.5h12a2 2 0 0 0 2-2V12M12 3.5v11.5m0-11.5-4 4m4-4 4 4"/>',
+  archive: '<rect x="3.5" y="4" width="17" height="4.5" rx="1.2"/><path d="M5 8.5v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-10M10 13h4"/>',
+  link: '<path d="M10.5 13.5a4.2 4.2 0 0 0 6 .3l2.3-2.3a4.2 4.2 0 0 0-6-6l-1.3 1.3M13.5 10.5a4.2 4.2 0 0 0-6-.3L5.2 12.5a4.2 4.2 0 0 0 6 6l1.3-1.3"/>',
+  save: '<path d="M5 4.5h11.5L19.5 7.5V19a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 19V6A1.5 1.5 0 0 1 6 4.5Z"/><path d="M8 4.5v5h7v-5M8 20.5v-6h8v6"/>',
 };
 
 function icon(name: string, size = 16): string {
@@ -436,8 +441,67 @@ function saveReadProgress(gallery: Gallery, page: number, total: number) {
   progressSaveTimer = window.setTimeout(flushReadProgress, 1200);
 }
 
+const galleryIndex = new Map<string, Gallery>();
+
+async function shareGallery(gallery: Gallery, urlOnly = false) {
+  const payload = urlOnly ? gallery.url : `《${gallery.title}》\n${gallery.url}`;
+  try {
+    await navigator.clipboard.writeText(payload);
+    showStatus(urlOnly ? '已复制画廊链接。' : '已复制画廊标题与链接，可直接粘贴分享。');
+  } catch {
+    showStatus('复制失败，请检查剪贴板权限。');
+  }
+}
+
+function openOfflineReader(item: DownloadItem) {
+  const entry = entries.get(item.gallery.url);
+  const startPage = entry && entry.page > 0 && entry.page <= item.total ? entry.page : 1;
+  detailUrl = item.gallery.url;
+  detail = {
+    gallery: item.gallery,
+    original_title: '',
+    file_size: '',
+    rating_count: '',
+    favorited_count: '',
+    total: item.total,
+    page_size: 20,
+    tag_groups: [],
+    previews: {},
+    current_overview_page: 0,
+    total_overview_pages: 1,
+  };
+  openReader(startPage);
+}
+
+async function handleExportZip(gid: number) {
+  showStatus('正在选择保存位置并打包压缩包…');
+  try {
+    const res = await api.exportDownloadZip(gid);
+    if (!res) {
+      dismissStatus();
+      return;
+    }
+    const fileName = res.path.split(/[\\/]/).pop() ?? res.path;
+    showStatus(`已导出 ${res.pages} 页（${formatBytes(res.bytes)}）至 ${fileName}`);
+  } catch (e) {
+    showStatus(`导出压缩包失败：${errMsg(e)}`);
+  }
+}
+
+async function handleSaveReaderPage(url: string, page: number, title: string) {
+  try {
+    const saved = await api.saveReaderPage(url, page, title);
+    if (!saved) return;
+    const fileName = saved.split(/[\\/]/).pop() ?? saved;
+    showStatus(`已保存第 ${page} 页至 ${fileName}`);
+  } catch (e) {
+    showStatus(`保存图片失败：${errMsg(e)}`);
+  }
+}
+
 // ---------- View Renderers ----------
-function renderCards(items: Gallery[], eagerCount = 16): string {
+function renderCards(items: Gallery[], eagerCount = 16, removableHistory = false): string {
+  for (const g of items) galleryIndex.set(g.url, g);
   return `<div class="gallery-grid">${items
     .map((item, idx) => {
       const entry = entries.get(item.url);
@@ -448,7 +512,7 @@ function renderCards(items: Gallery[], eagerCount = 16): string {
         entry && entry.page > 0 && item.pages > 0
           ? Math.min(100, Math.round((entry.page / item.pages) * 100))
           : 0;
-      return `<button type="button" class="gallery-card" data-open="${esc(item.url)}">
+      const cardBtn = `<button type="button" class="gallery-card" data-open="${esc(item.url)}">
         <span class="cover-plate">
           ${imgUrl ? `<img src="${esc(imgUrl)}" alt="" ${loadAttr} decoding="async" />` : icon('book', 26)}
           ${dl && dl.status === 'completed' ? `<span class="cover-offline-badge">已离线</span>` : ''}
@@ -464,6 +528,11 @@ function renderCards(items: Gallery[], eagerCount = 16): string {
           </span>
         </span>
       </button>`;
+      if (!removableHistory) return cardBtn;
+      return `<div class="gallery-card-wrap">
+        ${cardBtn}
+        <button type="button" class="card-remove-btn" data-remove-history="${esc(item.url)}" aria-label="从阅读历史移除 ${esc(item.title)}" title="移出阅读历史">${icon('close', 13)}</button>
+      </div>`;
     })
     .join('')}</div>`;
 }
@@ -590,7 +659,7 @@ function renderDetailView(): string {
     </button>`;
   };
 
-  return `<article class="detail-hero">
+  return `<div class="centered-column detail-col"><article class="detail-hero">
       <div class="detail-cover">
         ${coverUrl ? `<img src="${esc(coverUrl)}" alt="" fetchpriority="high" />` : ''}
       </div>
@@ -612,6 +681,8 @@ function renderDetailView(): string {
           ${resumePage > 1 ? `<button type="button" class="btn" data-read-page="1">从第 1 页读</button>` : ''}
           <button type="button" class="btn" data-action="toggle-favorite">${icon('bookmark', 15)}<span>${entry?.favorite ? '已收藏' : '加入收藏'}</span></button>
           ${d.total > 0 ? dlButton : ''}
+          ${dl && dl.completed > 0 ? `<button type="button" class="btn" data-action="export-zip" data-gid="${g.gid}">${icon('archive', 14)}<span>导出压缩包</span></button>` : ''}
+          <button type="button" class="btn plain" data-action="share-detail">${icon('share', 14)}<span>分享</span></button>
           <button type="button" class="btn plain" data-open-external="${esc(g.url)}">${icon('globe', 14)}<span>在浏览器打开</span></button>
         </div>
       </div>
@@ -647,26 +718,30 @@ function renderDetailView(): string {
         </div>
       </div>
       <div class="preview-grid">${previewsList.map(renderPreview).join('')}</div>
-    </section>`;
+    </section></div>`;
 }
 
 function renderLocalCollection(kind: 'favorites' | 'history'): string {
   const list = [...entries.values()]
     .filter((e) => (kind === 'favorites' ? e.favorite : e.page > 0))
     .sort((a, b) => b.visited - a.visited);
-  const favSwitch =
+  const headerAction =
     kind === 'favorites'
       ? `<div class="segmented" role="tablist" aria-label="收藏来源">
           <button type="button" role="tab" aria-selected="true" class="seg-btn active" data-nav="favorites">本地收藏</button>
           <button type="button" role="tab" aria-selected="false" class="seg-btn" data-nav="cloud_favorites">云端收藏</button>
         </div>`
-      : '';
+      : list.length > 0
+        ? `<button type="button" class="btn destructive ${armedDestructive === 'clear-history' ? 'armed' : ''}" data-action="clear-history">${icon('trash', 14)}<span>${
+            armedDestructive === 'clear-history' ? '确认清空历史？' : '清空历史'
+          }</span></button>`
+        : '';
   const head = `<div class="page-header">
     <div>
       <h1>${kind === 'favorites' ? '我的收藏' : '阅读历史'}</h1>
-      <p class="page-subtitle">共 ${list.length} 部画廊</p>
+      <p class="page-subtitle">共 ${list.length} 部画廊${kind === 'history' && list.length > 0 ? ' · 悬停卡片左上角可单条移除（不影响收藏）' : ''}</p>
     </div>
-    ${favSwitch}
+    ${headerAction}
   </div>`;
   if (!list.length) {
     return `${head}<div class="empty-state">
@@ -675,23 +750,23 @@ function renderLocalCollection(kind: 'favorites' | 'history'): string {
       <button type="button" class="btn prominent" data-nav="front">浏览首页画廊</button>
     </div>`;
   }
-  return `${head}${renderCards(list.map((e) => e.gallery))}`;
+  return `${head}${renderCards(list.map((e) => e.gallery), 16, kind === 'history')}`;
 }
 
 function renderDownloadsView(): string {
   const list = [...downloads.values()].sort((a, b) => b.updated_at - a.updated_at);
-  const head = `<div class="page-header">
+  const head = `<div class="centered-column wide"><div class="page-header">
     <div>
       <h1>离线下载</h1>
-      <p class="page-subtitle">已离线保存的画廊零延迟秒开，且不受清空缓存影响</p>
+      <p class="page-subtitle">支持直接在阅读器离线秒开，也可导出 ZIP / CBZ 压缩包本地备份</p>
     </div>
   </div>`;
   if (!list.length) {
     return `${head}<div class="empty-state">
       <h2>还没有离线下载</h2>
-      <p>在画廊详情页点击「离线下载全本」，即可保存到本地高速离线阅读。</p>
+      <p>在画廊详情页或右键菜单点击「离线下载全本」，即可离线阅读并随时导出压缩包备份。</p>
       <button type="button" class="btn prominent" data-nav="front">浏览画廊</button>
-    </div>`;
+    </div></div>`;
   }
   const statusMap: Record<string, string> = {
     downloading: '正在下载',
@@ -702,6 +777,7 @@ function renderDownloadsView(): string {
   };
   return `${head}<div class="download-list">${list
     .map((item) => {
+      galleryIndex.set(item.gallery.url, item.gallery);
       const pct = item.total > 0 ? Math.min(100, Math.round((item.completed / item.total) * 100)) : 0;
       const cov = item.gallery.cover ? thumbSrc(item.gallery.cover, item.gallery.url) : '';
       return `<div class="download-row">
@@ -715,7 +791,9 @@ function renderDownloadsView(): string {
           </div>
         </div>
         <div class="actions">
-          <button type="button" class="btn prominent" data-open="${esc(item.gallery.url)}">打开</button>
+          ${item.completed > 0 ? `<button type="button" class="btn prominent" data-action="read-offline" data-gid="${item.gallery.gid}">${icon('book', 14)}<span>阅读</span></button>` : ''}
+          ${item.completed > 0 ? `<button type="button" class="btn" data-action="export-zip" data-gid="${item.gallery.gid}">${icon('archive', 14)}<span>导出压缩包</span></button>` : ''}
+          <button type="button" class="btn" data-open="${esc(item.gallery.url)}">详情</button>
           ${
             item.status === 'downloading'
               ? `<button type="button" class="btn" data-action="pause-download" data-gid="${item.gallery.gid}">暂停</button>`
@@ -729,7 +807,7 @@ function renderDownloadsView(): string {
         </div>
       </div>`;
     })
-    .join('')}</div>`;
+    .join('')}</div></div>`;
 }
 
 function renderSettingsView(): string {
@@ -761,7 +839,7 @@ function renderSettingsView(): string {
       </div>`
     : '';
 
-  return `<div class="page-header">
+  return `<div class="centered-column"><div class="page-header">
     <div>
       <h1>账号与设置</h1>
       <p class="page-subtitle">登录表站/里站、配置代理节点与极速预加载缓存</p>
@@ -927,7 +1005,7 @@ function renderSettingsView(): string {
         <button type="submit" class="btn prominent">保存设置</button>
       </div>
     </form>
-  </div>
+  </div></div>
 
   <dialog id="cookie-modal" closedby="any" aria-labelledby="cookie-modal-title">
     <h1 id="cookie-modal-title">粘贴浏览器 Cookie</h1>
@@ -1582,6 +1660,19 @@ app.addEventListener('click', async (event) => {
   const button = targetEl.closest<HTMLButtonElement>('button');
   if (!button || button.disabled) return;
 
+  if (button.dataset.removeHistory) {
+    const url = button.dataset.removeHistory;
+    try {
+      const updated = await api.libraryRemoveHistory(url);
+      if (updated) entries.set(url, updated);
+      else entries.delete(url);
+      showStatus('已从阅读历史移除。');
+      renderShell(false, false);
+    } catch (e) {
+      showStatus(errMsg(e));
+    }
+    return;
+  }
   if (button.dataset.open) {
     void openDetail(button.dataset.open);
     return;
@@ -1791,6 +1882,23 @@ app.addEventListener('click', async (event) => {
       }
       break;
     }
+    case 'clear-history':
+      if (armedDestructive !== 'clear-history') {
+        armDestructive('clear-history');
+        renderShell(false, false);
+        break;
+      }
+      clearArmedDestructive();
+      try {
+        const remaining = await api.libraryClearHistory();
+        entries.clear();
+        for (const e of remaining) entries.set(e.gallery.url, e);
+        showStatus('阅读历史已清空（本地收藏完整保留）。');
+        renderShell(false, true);
+      } catch (e) {
+        showStatus(errMsg(e));
+      }
+      break;
     case 'prune-cache':
       cacheStatsData = await api.pruneCache();
       showStatus('已按设定上限整理完成。');
@@ -1821,12 +1929,26 @@ app.addEventListener('click', async (event) => {
           });
           entries.set(detail.gallery.url, updated);
           showStatus(wanted ? '已加入本地收藏。' : '已移出本地收藏。');
-          renderShell();
+          renderShell(false, false);
         } catch (e) {
           showStatus(errMsg(e));
         }
       }
       break;
+    case 'share-detail':
+      if (detail) void shareGallery(detail.gallery, false);
+      break;
+    case 'read-offline': {
+      const gid = Number(button.dataset.gid);
+      const item = downloads.get(gid);
+      if (item) openOfflineReader(item);
+      break;
+    }
+    case 'export-zip': {
+      const gid = Number(button.dataset.gid);
+      if (gid) void handleExportZip(gid);
+      break;
+    }
     case 'start-download':
       if (detail) {
         try {
@@ -2105,8 +2227,334 @@ async function bootstrap() {
   });
 
   window.addEventListener('beforeunload', flushReadProgress);
+  initContextMenu();
 
   void loadCatalog(null);
+}
+
+// ---------- Native Popover Liquid Glass Context Menu ----------
+type CtxItemSpec =
+  | { kind: 'sep' }
+  | {
+      kind: 'cmd';
+      label: string;
+      iconName: string;
+      danger?: boolean;
+      run: () => void | Promise<void>;
+    };
+
+let ctxOpener: HTMLElement | null = null;
+let ctxCommands: Array<() => void | Promise<void>> = [];
+
+function ensureContextMenuDom(): { anchor: HTMLDivElement; menu: HTMLDivElement } {
+  let anchor = document.querySelector<HTMLDivElement>('#ctx-anchor');
+  let menu = document.querySelector<HTMLDivElement>('#ctx-menu');
+  if (!anchor) {
+    anchor = document.createElement('div');
+    anchor.id = 'ctx-anchor';
+    anchor.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(anchor);
+  }
+  if (!menu) {
+    menu = document.createElement('div');
+    menu.id = 'ctx-menu';
+    menu.setAttribute('popover', 'auto');
+    document.body.appendChild(menu);
+
+    menu.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-ctx-idx]');
+      if (!btn) return;
+      const idx = Number(btn.dataset.ctxIdx);
+      const fn = ctxCommands[idx];
+      try {
+        menu?.hidePopover();
+      } catch {
+        // ignore
+      }
+      if (fn) void fn();
+    });
+
+    menu.addEventListener('keydown', (e) => {
+      const items = [...menu!.querySelectorAll<HTMLButtonElement>('button.ctx-item')];
+      if (!items.length) return;
+      const current = items.indexOf(document.activeElement as HTMLButtonElement);
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        items[(current + 1 + items.length) % items.length]?.focus();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        items[(current - 1 + items.length) % items.length]?.focus();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        items[0]?.focus();
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        items[items.length - 1]?.focus();
+      } else if (e.key === 'Tab') {
+        try {
+          menu?.hidePopover();
+        } catch {
+          // ignore
+        }
+      }
+    });
+
+    menu.addEventListener('toggle', (e) => {
+      const ev = e as ToggleEvent;
+      if (ev.newState === 'closed' && ctxOpener) {
+        const prev = ctxOpener;
+        ctxOpener = null;
+        if (prev.isConnected) prev.focus({ preventScroll: true });
+      }
+    });
+  }
+  return { anchor, menu };
+}
+
+function showContextMenu(
+  x: number,
+  y: number,
+  label: string,
+  specs: CtxItemSpec[],
+  darkSurface = false,
+  opener: HTMLElement | null = null,
+) {
+  const { anchor, menu } = ensureContextMenuDom();
+  ctxOpener = opener;
+  ctxCommands = [];
+
+  const supportsFocusgroup = 'focusgroup' in HTMLElement.prototype;
+  const rowsHtml = specs
+    .map((spec) => {
+      if (spec.kind === 'sep') return '<hr aria-hidden="true" />';
+      const idx = ctxCommands.push(spec.run) - 1;
+      const roleAttr = supportsFocusgroup ? '' : ' role="menuitem"';
+      return `<button type="button" class="ctx-item${spec.danger ? ' danger' : ''}" data-ctx-idx="${idx}"${roleAttr}>${icon(spec.iconName, 14)}<span>${esc(spec.label)}</span></button>`;
+    })
+    .join('');
+
+  menu.classList.toggle('ctx-dark', darkSurface);
+  const menuRoleAttr = supportsFocusgroup ? '' : ' role="menu"';
+  menu.innerHTML = `<div class="ctx-list" focusgroup="menu nomemory"${menuRoleAttr} aria-label="${esc(label)}">${rowsHtml}</div>`;
+
+  anchor.style.left = `${x}px`;
+  anchor.style.top = `${y}px`;
+
+  try {
+    if (menu.matches(':popover-open')) menu.hidePopover();
+    (menu as HTMLElement & { showPopover: (opts?: { source?: HTMLElement }) => void }).showPopover({
+      source: anchor,
+    });
+  } catch {
+    menu.showPopover();
+  }
+
+  // Fallback viewport clamping if CSS anchor positioning isn't active
+  if (!CSS.supports('position-area', 'block-end')) {
+    const rect = menu.getBoundingClientRect();
+    const clampedX = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+    const clampedY = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+    menu.style.left = `${clampedX}px`;
+    menu.style.top = `${clampedY}px`;
+  }
+}
+
+function initContextMenu() {
+  document.addEventListener('contextmenu', (event) => {
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+
+    // Keep native Cut/Copy/Paste context menu inside editable inputs & textareas
+    if (target.closest('input, textarea, [contenteditable="true"]')) return;
+
+    // 1. Right-click inside Immersive Reader on page stage
+    if (view === 'reader' && detail) {
+      event.preventDefault();
+      const d = detail;
+      const slot = target.closest<HTMLElement>('.webtoon-slot[data-page]');
+      const targetPage = slot ? Number(slot.dataset.page) : readerPage;
+      const dl = downloads.get(d.gallery.gid);
+      const specs: CtxItemSpec[] = [
+        {
+          kind: 'cmd',
+          label: `保存第 ${targetPage} 页图片…`,
+          iconName: 'save',
+          run: () => handleSaveReaderPage(d.gallery.url, targetPage, d.gallery.title),
+        },
+        {
+          kind: 'cmd',
+          label: `换源重载第 ${targetPage} 页`,
+          iconName: 'refresh',
+          run: () => {
+            pageReloadNonces.set(targetPage, Date.now());
+            updateReaderStage();
+            showStatus(`正在为第 ${targetPage} 页切换 H@H 节点重新加载…`);
+          },
+        },
+        { kind: 'sep' },
+        {
+          kind: 'cmd',
+          label: '分享画廊（复制标题与链接）',
+          iconName: 'share',
+          run: () => shareGallery(d.gallery, false),
+        },
+        {
+          kind: 'cmd',
+          label: '仅复制画廊链接',
+          iconName: 'link',
+          run: () => shareGallery(d.gallery, true),
+        },
+      ];
+      if (dl && dl.completed > 0) {
+        specs.push(
+          { kind: 'sep' },
+          {
+            kind: 'cmd',
+            label: '导出 ZIP / CBZ 压缩包…',
+            iconName: 'archive',
+            run: () => handleExportZip(d.gallery.gid),
+          },
+        );
+      }
+      showContextMenu(event.clientX, event.clientY, '阅读器操作', specs, true, target);
+      return;
+    }
+
+    // 2. Right-click on any Gallery Card (Homepage / Popular / Watched / Favorites / History)
+    const card = target.closest<HTMLButtonElement>('.gallery-card[data-open]');
+    if (card?.dataset.open) {
+      event.preventDefault();
+      const url = card.dataset.open;
+      const g = galleryIndex.get(url) ?? entries.get(url)?.gallery;
+      if (!g) return;
+      const entry = entries.get(url);
+      const dl = downloads.get(g.gid);
+      const isFav = Boolean(entry?.favorite);
+      const isOfflineReady = Boolean(dl && dl.completed > 0);
+      const inHistory = view === 'history';
+
+      const specs: CtxItemSpec[] = [
+        {
+          kind: 'cmd',
+          label: '打开画廊详情',
+          iconName: 'eye',
+          run: () => openDetail(g.url),
+        },
+        {
+          kind: 'cmd',
+          label: isOfflineReady ? '直接离线阅读' : entry && entry.page > 1 ? `继续阅读 · 第 ${entry.page} 页` : '立即开始阅读',
+          iconName: 'book',
+          run: async () => {
+            if (dl && dl.completed > 0) {
+              openOfflineReader(dl);
+              return;
+            }
+            await openDetail(g.url);
+            if (detail && detail.total > 0) {
+              const p = entry && entry.page > 0 && entry.page <= detail.total ? entry.page : 1;
+              openReader(p);
+            }
+          },
+        },
+        {
+          kind: 'cmd',
+          label: isFav ? '移出本地收藏' : '加入本地收藏',
+          iconName: 'bookmark',
+          run: async () => {
+            try {
+              const updated = await api.libraryUpdate({
+                gallery: g,
+                favorite: !isFav,
+                page: null,
+                total: g.pages || null,
+              });
+              entries.set(g.url, updated);
+              showStatus(!isFav ? '已加入本地收藏。' : '已移出本地收藏。');
+              if (view === 'favorites') renderShell(false, false);
+            } catch (e) {
+              showStatus(errMsg(e));
+            }
+          },
+        },
+      ];
+
+      if (isOfflineReady && dl) {
+        specs.push({
+          kind: 'cmd',
+          label: '导出 ZIP / CBZ 压缩包…',
+          iconName: 'archive',
+          run: () => handleExportZip(g.gid),
+        });
+      } else {
+        specs.push({
+          kind: 'cmd',
+          label: '离线下载全本',
+          iconName: 'download',
+          run: async () => {
+            try {
+              let total = g.pages;
+              if (!total) {
+                const d = await api.detail(g.url, 0, false);
+                total = d.total;
+              }
+              const item = await api.downloadStart(g, total);
+              downloads.set(item.gallery.gid, item);
+              showStatus('已开始后台 6 并发离线下载。');
+            } catch (e) {
+              showStatus(errMsg(e));
+            }
+          },
+        });
+      }
+
+      specs.push(
+        { kind: 'sep' },
+        {
+          kind: 'cmd',
+          label: '分享画廊（复制标题与链接）',
+          iconName: 'share',
+          run: () => shareGallery(g, false),
+        },
+        {
+          kind: 'cmd',
+          label: '仅复制画廊链接',
+          iconName: 'link',
+          run: () => shareGallery(g, true),
+        },
+        {
+          kind: 'cmd',
+          label: '在浏览器打开',
+          iconName: 'globe',
+          run: () => api.openExternal(g.url),
+        },
+      );
+
+      if (inHistory) {
+        specs.push(
+          { kind: 'sep' },
+          {
+            kind: 'cmd',
+            label: '移出阅读历史',
+            iconName: 'trash',
+            danger: true,
+            run: async () => {
+              const updated = await api.libraryRemoveHistory(g.url);
+              if (updated) entries.set(g.url, updated);
+              else entries.delete(g.url);
+              showStatus('已从阅读历史移除。');
+              renderShell(false, false);
+            },
+          },
+        );
+      }
+
+      showContextMenu(event.clientX, event.clientY, '画廊快捷操作', specs, false, card);
+      return;
+    }
+
+    // 3. Suppress ugly raw WebView2 context menu on all other non-editable app surfaces
+    event.preventDefault();
+  });
 }
 
 void bootstrap();

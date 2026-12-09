@@ -108,6 +108,11 @@ export const api = {
     total?: number | null;
   }) => invoke<Entry>('library_update', args),
 
+  libraryRemoveHistory: (url: string) =>
+    invoke<Entry | null>('library_remove_history', { url }),
+
+  libraryClearHistory: () => invoke<Entry[]>('library_clear_history'),
+
   downloadList: () => invoke<DownloadItem[]>('download_list'),
 
   downloadStart: (gallery: Gallery, total: number) =>
@@ -116,4 +121,10 @@ export const api = {
   downloadPause: (gid: number) => invoke<void>('download_pause', { gid }),
 
   downloadDelete: (gid: number) => invoke<void>('download_delete', { gid }),
+
+  exportDownloadZip: (gid: number) =>
+    invoke<{ path: string; pages: number; bytes: number } | null>('export_download_zip', { gid }),
+
+  saveReaderPage: (url: string, page: number, title: string) =>
+    invoke<string | null>('save_reader_page', { url, page, title }),
 };
