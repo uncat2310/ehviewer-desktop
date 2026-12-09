@@ -104,6 +104,35 @@ fn parses_catalog_and_detail_with_grouped_tags() {
     assert_eq!(detect_image_mime(b"\xff\xd8\xff\xe0"), Some("image/jpeg"));
 }
 
+#[test]
+fn parses_pages_without_concatenating_posted_time() {
+    let base = Url::parse("https://exhentai.org/").unwrap();
+    // Thumbnail & Extended layout where posted timestamp and page count sit in adjacent divs
+    let html = r#"<html><body>
+        <div class="itg gld">
+          <div class="gl1t">
+            <a href="https://exhentai.org/g/2001/abcdef1234/"><span class="glink">Thumbnail Gallery</span></a>
+            <div class="gl3t"><img src="https://s.exhentai.org/t/1/2/cov.jpg" /></div>
+            <div class="gl5t">
+              <div><div class="cs">Manga</div><div id="posted_2001">2026-12-09 19:19</div><div>203 pages</div></div>
+              <div><div class="ir" style="background-position:0px -1px"></div><div>203 pages</div></div>
+            </div>
+          </div>
+          <div class="gl1t">
+            <a href="https://exhentai.org/g/2002/1234abcdef/"><span class="glink">Adjacent Time Gallery</span></a>
+            <div class="gl5t">
+              <div><div id="posted_2002">2026-12-09 17:17</div><div>480 pages</div></div>
+            </div>
+          </div>
+        </div>
+    </body></html>"#;
+
+    let cat = parse_catalog(&base, html).unwrap();
+    assert_eq!(cat.galleries.len(), 2);
+    assert_eq!(cat.galleries[0].pages, 203);
+    assert_eq!(cat.galleries[1].pages, 480);
+}
+
 #[tokio::test]
 async fn loopback_http_reader_handles_split_packet_post_and_text_plain() {
     use crate::auth::{extract_sync_token_and_cookie, read_full_http_request};
@@ -235,6 +264,69 @@ async fn live_benchmark_image_speed() {
     let t4 = Instant::now();
     let img2_hit = cache.get_page(&g.url, 2, false, false).await.expect("page 2 cached");
     println!("BENCH page2 (warm cache hit): {:?} ({} KB)", t4.elapsed(), img2_hit.bytes.len() / 1024);
+}
+
+#[tokio::test]
+#[ignore]
+async fn live_benchmark_offline_download() {
+    use crate::cache::ImageCacheEngine;
+    use crate::config::ConfigStore;
+    use crate::net::Network;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let config = Arc::new(ConfigStore::open(tmp.path()).unwrap());
+    let network = Arc::new(Network::new(config.clone()).unwrap());
+    let cache = Arc::new(ImageCacheEngine::new(tmp.path(), network.clone(), config).unwrap());
+
+    let p1_url = Url::parse("https://e-hentai.org/").unwrap();
+    let p1_html = network.html(p1_url.clone()).await.expect("catalog");
+    let cat = parse_catalog(&p1_url, &p1_html).expect("parse catalog");
+    let g = cat
+        .galleries
+        .iter()
+        .find(|x| x.pages >= 10 && x.pages <= 80)
+        .unwrap_or(&cat.galleries[0]);
+
+    let d_url = Url::parse(&g.url).unwrap();
+    let d_html = network.html(d_url.clone()).await.expect("detail");
+    let detail = parse_detail(&d_url, &d_html, 0).expect("parse detail");
+    cache.seed_detail(&detail).await;
+
+    let sample_pages = detail.total.min(10);
+    let workers = cache.download_concurrency();
+    let start = Instant::now();
+    let mut set = tokio::task::JoinSet::new();
+    let mut queue: std::collections::VecDeque<usize> = (1..=sample_pages).collect();
+    let mut total_bytes = 0usize;
+
+    while set.len() < workers {
+        if let Some(p) = queue.pop_front() {
+            let c = cache.clone();
+            let u = g.url.clone();
+            set.spawn(async move { c.get_page(&u, p, false, true).await });
+        } else {
+            break;
+        }
+    }
+    while let Some(res) = set.join_next().await {
+        let img = res.expect("join").expect("page download");
+        total_bytes += img.bytes.len();
+        if let Some(p) = queue.pop_front() {
+            let c = cache.clone();
+            let u = g.url.clone();
+            set.spawn(async move { c.get_page(&u, p, false, true).await });
+        }
+    }
+    let elapsed = start.elapsed();
+    let mb = total_bytes as f64 / (1024.0 * 1024.0);
+    let pps = sample_pages as f64 / elapsed.as_secs_f64();
+    println!(
+        "BENCH_OFFLINE_DL workers={workers} pages={sample_pages} size={mb:.2}MB elapsed={elapsed:?} speed={pps:.2} pages/s ({:.2} MB/s)",
+        mb / elapsed.as_secs_f64()
+    );
+    assert!(total_bytes > 0);
 }
 
 #[tokio::test]

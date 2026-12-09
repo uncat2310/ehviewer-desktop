@@ -365,6 +365,10 @@ impl ImageCacheEngine {
             .join(format!("{page}.bin"))
     }
 
+    pub fn download_concurrency(&self) -> usize {
+        self.config.get_settings().concurrency.clamp(4, 8)
+    }
+
     fn disk_thumb_path(&self, url: &str) -> PathBuf {
         let h = format!("{:016x}", fnv1a64(url.as_bytes()));
         self.cache_thumbs_dir.join(format!("{h}.bin"))

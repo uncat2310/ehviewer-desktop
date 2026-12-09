@@ -203,40 +203,92 @@ impl DownloadManager {
         let gallery_url_str = gallery.url.clone();
 
         tauri::async_runtime::spawn(async move {
+            let gallery_dir = manager.downloads_dir.join(gid.to_string());
+            let _ = fs::create_dir_all(&gallery_dir);
+
+            let mut queue: std::collections::VecDeque<usize> = (1..=total)
+                .filter(|&page| !cache.download_page_path(gid, page).exists())
+                .collect();
+
+            let workers = cache.download_concurrency();
+            let mut join_set: tokio::task::JoinSet<Result<usize, (usize, String)>> =
+                tokio::task::JoinSet::new();
             let mut failed_err = String::new();
             let mut completed = initial_done;
 
-            for page in 1..=total {
+            let spawn_next = |set: &mut tokio::task::JoinSet<Result<usize, (usize, String)>>,
+                              page: usize| {
+                let cache_c = cache.clone();
+                let url_c = gallery_url_str.clone();
+                let flag_c = cancel_flag.clone();
+                set.spawn(async move {
+                    if flag_c.load(Ordering::SeqCst) {
+                        return Ok(0);
+                    }
+                    let dl_bin = cache_c.download_page_path(gid, page);
+                    let img = match cache_c.get_page(&url_c, page, false, true).await {
+                        Ok(ok) => ok,
+                        Err(_) if !flag_c.load(Ordering::SeqCst) => {
+                            // Automatic single retry via alternate H@H node (?nl=)
+                            cache_c
+                                .get_page(&url_c, page, true, true)
+                                .await
+                                .map_err(|e| (page, e))?
+                        }
+                        Err(e) => return Err((page, e)),
+                    };
+                    if flag_c.load(Ordering::SeqCst) {
+                        return Ok(0);
+                    }
+                    let bytes = img.bytes.clone();
+                    let wrote = tokio::task::spawn_blocking(move || fs::write(&dl_bin, &*bytes).is_ok())
+                        .await
+                        .unwrap_or(false);
+                    if wrote {
+                        Ok(page)
+                    } else {
+                        Err((page, "写入本地磁盘失败".to_string()))
+                    }
+                });
+            };
+
+            while join_set.len() < workers {
+                if let Some(page) = queue.pop_front() {
+                    spawn_next(&mut join_set, page);
+                } else {
+                    break;
+                }
+            }
+
+            while let Some(res) = join_set.join_next().await {
                 if cancel_flag.load(Ordering::SeqCst) {
+                    join_set.abort_all();
                     manager.set_status(&app, gid, "paused", completed, "", true);
                     return;
                 }
-                let dl_bin = cache.download_page_path(gid, page);
-                if dl_bin.exists() {
-                    continue;
-                }
-                match cache.get_page(&gallery_url_str, page, false, true).await {
-                    Ok(img) => {
-                        let bytes = img.bytes.clone();
-                        let dl_bin_write = dl_bin.clone();
-                        let wrote = tokio::task::spawn_blocking(move || {
-                            if let Some(parent) = dl_bin_write.parent() {
-                                let _ = fs::create_dir_all(parent);
+                match res {
+                    Ok(Ok(0)) => {}
+                    Ok(Ok(_page)) => {
+                        completed += 1;
+                        let should_flush = completed % 5 == 0 || completed >= total;
+                        manager.set_status(&app, gid, "downloading", completed, "", should_flush);
+                        if failed_err.is_empty() {
+                            if let Some(next_page) = queue.pop_front() {
+                                spawn_next(&mut join_set, next_page);
                             }
-                            fs::write(&dl_bin_write, &*bytes).is_ok()
-                        })
-                        .await
-                        .unwrap_or(false);
-                        if wrote {
-                            completed += 1;
-                            // Flush metadata to disk every 5 pages (or on final page) to reduce disk I/O
-                            let should_flush = completed % 5 == 0 || completed >= total;
-                            manager.set_status(&app, gid, "downloading", completed, "", should_flush);
                         }
                     }
+                    Ok(Err((page, e))) => {
+                        if failed_err.is_empty() {
+                            failed_err = format!("第 {page} 页失败：{e}");
+                        }
+                        queue.clear();
+                    }
                     Err(e) => {
-                        failed_err = format!("第 {page} 页失败：{e}");
-                        break;
+                        if failed_err.is_empty() {
+                            failed_err = format!("下载任务异常：{e}");
+                        }
+                        queue.clear();
                     }
                 }
             }

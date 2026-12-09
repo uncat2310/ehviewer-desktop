@@ -191,8 +191,7 @@ fn select(css: &str) -> Selector {
 fn clean_text(element: ElementRef) -> String {
     element
         .text()
-        .collect::<String>()
-        .split_whitespace()
+        .flat_map(str::split_whitespace)
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -244,9 +243,18 @@ fn parse_rating_from_style(style: &str) -> f32 {
     stars.clamp(0.0, 5.0)
 }
 
+fn parse_exact_pages_text(s: &str) -> usize {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"^\s*(\d+)\s*pages?\s*$").expect("regex"));
+    re.captures(s)
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().parse().ok())
+        .unwrap_or(0)
+}
+
 fn parse_pages_text(s: &str) -> usize {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"(\d+)\s*pages?").expect("regex"));
+    let re = RE.get_or_init(|| Regex::new(r"\b(\d+)\s*pages?\b").expect("regex"));
     re.captures(s)
         .and_then(|c| c.get(1))
         .and_then(|m| m.as_str().parse().ok())
@@ -324,11 +332,22 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
             .unwrap_or(0.0);
 
         let pages = card
-            .select(&select(".gl4c div, .gl5t div, .gl3e div, td"))
+            .select(&select(".gl4c div, .gl5t div, .gl3e div, td div, td"))
             .find_map(|el| {
+                if el.children().any(|n| n.value().is_element()) {
+                    return None;
+                }
                 let t = clean_text(el);
-                let n = parse_pages_text(&t);
+                let n = parse_exact_pages_text(&t);
                 (n > 0).then_some(n)
+            })
+            .or_else(|| {
+                card.select(&select(".gl4c div, .gl5t div, .gl3e div, td"))
+                    .find_map(|el| {
+                        let t = clean_text(el);
+                        let n = parse_pages_text(&t);
+                        (n > 0).then_some(n)
+                    })
             })
             .unwrap_or(0);
 

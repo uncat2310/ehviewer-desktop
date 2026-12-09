@@ -822,13 +822,13 @@ function renderSettingsView(): string {
             <span class="row-desc">单页/双页支持滚轮翻页，阅读器顶部也可随时切换</span>
           </div>
           <div class="actions">
-            <select id="s-reader-mode" name="reader_mode" class="field-control" style="min-width:138px">
+            <select id="s-reader-mode" name="reader_mode" class="ui-select" style="min-width:136px">
               <option value="single" ${settings.reader_mode === 'single' ? 'selected' : ''}>单页</option>
               <option value="double-rtl" ${settings.reader_mode === 'double-rtl' ? 'selected' : ''}>双页 · 日漫</option>
               <option value="double-ltr" ${settings.reader_mode === 'double-ltr' ? 'selected' : ''}>双页 · 左至右</option>
               <option value="webtoon" ${settings.reader_mode === 'webtoon' ? 'selected' : ''}>条漫长图</option>
             </select>
-            <select id="s-fit-mode" name="fit_mode" class="field-control" style="min-width:118px">
+            <select id="s-fit-mode" name="fit_mode" class="ui-select" style="min-width:116px">
               <option value="contain" ${settings.fit_mode === 'contain' ? 'selected' : ''}>适应窗口</option>
               <option value="width" ${settings.fit_mode === 'width' ? 'selected' : ''}>适应宽度</option>
               <option value="original" ${settings.fit_mode === 'original' ? 'selected' : ''}>原始尺寸</option>
@@ -1147,13 +1147,13 @@ function mountReaderDom() {
       </div>
 
       <div class="glass-capsule">
-        <select id="reader-mode-sel" class="reader-select" aria-label="阅读模式">
+        <select id="reader-mode-sel" name="reader_mode" class="reader-select" style="min-width:114px" aria-label="阅读模式">
           <option value="single" ${settings.reader_mode === 'single' ? 'selected' : ''}>单页</option>
           <option value="double-rtl" ${settings.reader_mode === 'double-rtl' ? 'selected' : ''}>双页 · 日漫</option>
           <option value="double-ltr" ${settings.reader_mode === 'double-ltr' ? 'selected' : ''}>双页 · 左至右</option>
           <option value="webtoon" ${settings.reader_mode === 'webtoon' ? 'selected' : ''}>条漫长图</option>
         </select>
-        <select id="reader-fit-sel" class="reader-select" aria-label="缩放模式">
+        <select id="reader-fit-sel" name="fit_mode" class="reader-select" style="min-width:104px" aria-label="缩放模式">
           <option value="contain" ${settings.fit_mode === 'contain' ? 'selected' : ''}>适应窗口</option>
           <option value="width" ${settings.fit_mode === 'width' ? 'selected' : ''}>适应宽度</option>
           <option value="original" ${settings.fit_mode === 'original' ? 'selected' : ''}>原始尺寸</option>
