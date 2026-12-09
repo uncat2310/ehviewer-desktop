@@ -67,7 +67,7 @@ impl Network {
         url: Url,
         referer: Option<&Url>,
     ) -> Result<(Vec<u8>, &'static str), String> {
-        self.picture_with_timeout(url, referer, Duration::from_secs(18))
+        self.picture_with_timeout(url, referer, Duration::from_secs(12))
             .await
     }
 
@@ -343,10 +343,13 @@ impl Network {
 fn build_client(settings: &AppSettings) -> Result<Client, String> {
     let mut builder = Client::builder()
         .user_agent(USER_AGENT)
-        .connect_timeout(Duration::from_secs(10))
-        .pool_max_idle_per_host(12)
+        .connect_timeout(Duration::from_secs(7))
+        .pool_max_idle_per_host(24)
         .pool_idle_timeout(Duration::from_secs(90))
         .tcp_nodelay(true)
+        .http2_adaptive_window(true)
+        .http2_keep_alive_interval(Some(Duration::from_secs(20)))
+        .http2_keep_alive_while_idle(true)
         .redirect(redirect::Policy::none());
 
     if !settings.proxy_url.is_empty() {

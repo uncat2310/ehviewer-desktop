@@ -93,15 +93,6 @@ export interface BrowserSyncInfo {
   console_snippet: string;
 }
 
-export type SettingsPane = 'account' | 'network' | 'reading';
-
-export interface ImageLimits {
-  current: number;
-  maximum: number;
-  reset_cost: number;
-  raw_summary: string;
-}
-
 export interface AppSettings {
   site: 'public' | 'private';
   proxy_url: string;

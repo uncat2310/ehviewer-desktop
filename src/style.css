@@ -272,6 +272,7 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   width: 100vw;
   overflow: hidden;
   background: var(--canvas);
+  transition: background-color 180ms ease;
 }
 
 .content-scroller {
@@ -285,7 +286,7 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   padding-left: 238px;
   padding-right: 28px;
   padding-bottom: 52px;
-  transition: padding-left var(--dur-base) var(--ease-out);
+  transition: padding-left 220ms var(--ease-out);
   outline: none;
 }
 
@@ -296,6 +297,21 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 .content-inner {
   max-width: 1480px;
   margin: 0 auto;
+}
+
+.view-enter {
+  animation: view-in 190ms var(--ease-out);
+}
+
+@keyframes view-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 7px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
 }
 
 /* Floating Liquid Glass Sidebar — elevation declared via soft shadow + inner specular edge (no outer dark border) */
@@ -316,7 +332,8 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   flex-direction: column;
   gap: 16px;
   overflow-y: auto;
-  transition: transform var(--dur-base) var(--ease-out), opacity var(--dur-fast) ease;
+  will-change: transform, opacity;
+  transition: transform 220ms var(--ease-out), opacity 160ms ease, background-color 180ms ease;
 }
 
 .app-shell.sidebar-collapsed .sidebar {
@@ -420,7 +437,7 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   -webkit-backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
   backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
   border-bottom: 1px solid var(--sep);
-  transition: left var(--dur-base) var(--ease-out);
+  transition: left 220ms var(--ease-out), background-color 180ms ease, border-color 180ms ease;
 }
 
 .toolbar::after {
@@ -439,15 +456,6 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 }
 
 .toolbar-leading { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.toolbar-title {
-  font-size: 14.5px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-left: 2px;
-}
 .toolbar-center { display: flex; align-items: center; justify-content: center; }
 .toolbar-trailing { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
 
@@ -738,6 +746,13 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   height: 100%;
   object-fit: cover;
   object-position: center 20%;
+  opacity: 0;
+  transition: opacity 190ms ease-out;
+}
+.cover-plate img.img-ready,
+.detail-cover img.img-ready,
+.preview-box img.img-ready {
+  opacity: 1;
 }
 
 .cover-pill {
@@ -847,7 +862,14 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   background: var(--grouped);
   box-shadow: var(--shadow-cover);
 }
-.detail-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.detail-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  opacity: 0;
+  transition: opacity 190ms ease-out;
+}
 
 .detail-copy { display: grid; gap: 11px; align-content: start; }
 .detail-copy h1 {
@@ -938,7 +960,13 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   transition: transform 0.14s, box-shadow 0.14s;
 }
 .preview-tile:hover .preview-box { transform: translateY(-2px); box-shadow: var(--shadow-cover-hover); }
-.preview-box img { width: 100%; height: 100%; object-fit: contain; }
+.preview-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: 0;
+  transition: opacity 180ms ease-out;
+}
 .preview-sprite { background-repeat: no-repeat; }
 .preview-index { font-size: 11.5px; color: var(--secondary); font-variant-numeric: tabular-nums; }
 
@@ -948,8 +976,6 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   display: grid;
   gap: 24px;
 }
-
-.settings-pane-bar { display: flex; justify-content: flex-start; }
 
 .group-section { display: grid; gap: 8px; }
 .group-label {
@@ -964,6 +990,7 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   border: 1px solid var(--sep);
   border-radius: 13px;
   overflow: hidden;
+  transition: background-color 180ms ease, border-color 180ms ease;
 }
 
 .inset-row {
@@ -1003,28 +1030,6 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 .status-badge.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 13%, transparent); }
 .status-badge.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
 .status-badge.off { color: var(--secondary); background: var(--grouped); }
-
-.sync-step {
-  display: grid;
-  grid-template-columns: 22px minmax(0, 1fr);
-  gap: 10px;
-  align-items: start;
-  font-size: 12.5px;
-  line-height: 1.55;
-}
-.sync-num {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: var(--surface);
-  border: 1px solid var(--sep);
-  color: var(--label);
-  font-size: 11.5px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  display: grid;
-  place-items: center;
-}
 
 .bookmarklet-pill {
   display: inline-flex;
@@ -1398,7 +1403,6 @@ dialog h1 { font-size: 17px; font-weight: 700; }
     gap: 8px;
     padding: 0 14px;
   }
-  .toolbar-title { display: none; }
   .search-form { width: min(220px, 100%); min-width: 110px; }
 }
 

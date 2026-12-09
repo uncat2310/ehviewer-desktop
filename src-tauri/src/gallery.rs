@@ -77,14 +77,6 @@ pub struct ImagePageInfo {
     pub origin_image_url: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct ImageLimits {
-    pub current: u32,
-    pub maximum: u32,
-    pub reset_cost: u32,
-    pub raw_summary: String,
-}
-
 fn web_url(url: &Url) -> bool {
     matches!(url.scheme(), "https" | "http")
         && url.username().is_empty()
@@ -753,40 +745,6 @@ pub fn parse_showpage_api(base: &Url, json_text: &str) -> Result<ImagePageInfo, 
         skip_hath_key,
         origin_image_url,
     })
-}
-
-pub fn parse_home_limits(source: &str) -> Option<ImageLimits> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"You are currently at\s*<strong>\s*([\d,]+)\s*</strong>\s*towards a limit of\s*<strong>\s*([\d,]+)\s*</strong>").unwrap()
-    });
-    static RE_RESET: OnceLock<Regex> = OnceLock::new();
-    let reset_re =
-        RE_RESET.get_or_init(|| Regex::new(r"Reset Cost:\s*<strong>\s*([\d,]+)\s*</strong>").unwrap());
-
-    if let Some(caps) = re.captures(source) {
-        let current = caps[1].replace(',', "").parse().unwrap_or(0);
-        let maximum = caps[2].replace(',', "").parse().unwrap_or(0);
-        let reset_cost = reset_re
-            .captures(source)
-            .and_then(|c| c[1].replace(',', "").parse().ok())
-            .unwrap_or(0);
-        return Some(ImageLimits {
-            current,
-            maximum,
-            reset_cost,
-            raw_summary: format!("图片配额：{current} / {maximum}"),
-        });
-    }
-    if source.contains("No restrictions are currently in effect") {
-        return Some(ImageLimits {
-            current: 0,
-            maximum: 0,
-            reset_cost: 0,
-            raw_summary: "当前无图片配额限制".to_string(),
-        });
-    }
-    None
 }
 
 pub fn is_509_image(url: &str) -> bool {

@@ -75,8 +75,8 @@ impl Library {
             .filter(|url| Url::parse(url).is_ok_and(|u| image_url(&u)));
 
         let mut entries = self.entries.lock().map_err(|_| "本地书架暂不可用")?;
-        let mut next = entries.clone();
-        let entry = next.entry(gallery.url.clone()).or_insert_with(|| Entry {
+        let url_key = gallery.url.clone();
+        let entry = entries.entry(url_key.clone()).or_insert_with(|| Entry {
             gallery: gallery.clone(),
             favorite: false,
             page: 0,
@@ -100,23 +100,10 @@ impl Library {
         }
         let result = entry.clone();
         if !result.favorite && result.page == 0 {
-            next.remove(&result.gallery.url);
+            entries.remove(&url_key);
         }
-        atomic_write_json(&self.path, &next)?;
-        *entries = next;
+        atomic_write_json(&self.path, &*entries)?;
         Ok(result)
-    }
-
-    pub fn remove_history(&self, url: &str) -> Result<(), String> {
-        let mut entries = self.entries.lock().map_err(|_| "本地书架暂不可用")?;
-        if let Some(entry) = entries.get_mut(url) {
-            entry.page = 0;
-            if !entry.favorite {
-                entries.remove(url);
-            }
-            atomic_write_json(&self.path, &*entries)?;
-        }
-        Ok(())
     }
 }
 
@@ -221,22 +208,30 @@ impl DownloadManager {
 
             for page in 1..=total {
                 if cancel_flag.load(Ordering::SeqCst) {
-                    manager.set_status(&app, gid, "paused", completed, "");
+                    manager.set_status(&app, gid, "paused", completed, "", true);
                     return;
                 }
-                let (dl_bin, dl_mime) = cache.download_page_paths(gid, page);
+                let dl_bin = cache.download_page_path(gid, page);
                 if dl_bin.exists() {
                     continue;
                 }
                 match cache.get_page(&gallery_url_str, page, false, true).await {
                     Ok(img) => {
-                        if let Some(parent) = dl_bin.parent() {
-                            let _ = fs::create_dir_all(parent);
-                        }
-                        if fs::write(&dl_bin, &*img.bytes).is_ok() {
-                            let _ = fs::write(&dl_mime, &img.mime);
+                        let bytes = img.bytes.clone();
+                        let dl_bin_write = dl_bin.clone();
+                        let wrote = tokio::task::spawn_blocking(move || {
+                            if let Some(parent) = dl_bin_write.parent() {
+                                let _ = fs::create_dir_all(parent);
+                            }
+                            fs::write(&dl_bin_write, &*bytes).is_ok()
+                        })
+                        .await
+                        .unwrap_or(false);
+                        if wrote {
                             completed += 1;
-                            manager.set_status(&app, gid, "downloading", completed, "");
+                            // Flush metadata to disk every 5 pages (or on final page) to reduce disk I/O
+                            let should_flush = completed % 5 == 0 || completed >= total;
+                            manager.set_status(&app, gid, "downloading", completed, "", should_flush);
                         }
                     }
                     Err(e) => {
@@ -247,11 +242,11 @@ impl DownloadManager {
             }
 
             if cancel_flag.load(Ordering::SeqCst) {
-                manager.set_status(&app, gid, "paused", completed, "");
+                manager.set_status(&app, gid, "paused", completed, "", true);
             } else if !failed_err.is_empty() {
-                manager.set_status(&app, gid, "failed", completed, &failed_err);
+                manager.set_status(&app, gid, "failed", completed, &failed_err, true);
             } else {
-                manager.set_status(&app, gid, "completed", total, "");
+                manager.set_status(&app, gid, "completed", total, "", true);
             }
         });
 
@@ -270,7 +265,7 @@ impl DownloadManager {
             .ok()
             .and_then(|m| m.get(&gid).map(|i| i.completed))
             .unwrap_or(0);
-        self.set_status(app, gid, "paused", completed, "");
+        self.set_status(app, gid, "paused", completed, "", true);
         Ok(())
     }
 
@@ -289,7 +284,15 @@ impl DownloadManager {
         Ok(())
     }
 
-    fn set_status(&self, app: &AppHandle, gid: u64, status: &str, completed: usize, error: &str) {
+    fn set_status(
+        &self,
+        app: &AppHandle,
+        gid: u64,
+        status: &str,
+        completed: usize,
+        error: &str,
+        persist: bool,
+    ) {
         let updated = {
             let Ok(mut items) = self.items.lock() else {
                 return;
@@ -302,7 +305,9 @@ impl DownloadManager {
             item.error = error.to_string();
             item.updated_at = now_ms();
             let cloned = item.clone();
-            let _ = atomic_write_json(&self.meta_path, &*items);
+            if persist {
+                let _ = atomic_write_json(&self.meta_path, &*items);
+            }
             cloned
         };
         let _ = app.emit("download-progress", &updated);

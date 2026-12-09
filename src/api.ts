@@ -9,7 +9,6 @@ import type {
   Entry,
   ExProbeResult,
   Gallery,
-  ImageLimits,
   SessionSummary,
   Site,
 } from './types';
@@ -48,10 +47,13 @@ export const api = {
     query: string;
     cats?: number;
     cursor?: string | null;
+    forceRefresh?: boolean;
   }) => invoke<Catalog>('catalog', args),
 
-  detail: (url: string, overviewPage = 0) =>
-    invoke<Detail>('detail', { url, overviewPage }),
+  detail: (url: string, overviewPage = 0, forceRefresh = false) =>
+    invoke<Detail>('detail', { url, overviewPage, forceRefresh }),
+
+  prefetchDetail: (url: string) => invoke<void>('prefetch_detail', { url }),
 
   prefetchPages: (url: string, page: number, total: number) =>
     invoke<void>('prefetch_pages', { url, page, total }),
@@ -83,8 +85,6 @@ export const api = {
 
   logout: () => invoke<SessionSummary>('logout'),
 
-  getImageLimits: () => invoke<ImageLimits | null>('get_image_limits'),
-
   getSettings: () => invoke<AppSettings>('get_settings'),
 
   saveSettings: (settings: AppSettings) =>
@@ -105,9 +105,6 @@ export const api = {
     page?: number | null;
     total?: number | null;
   }) => invoke<Entry>('library_update', args),
-
-  libraryRemoveHistory: (url: string) =>
-    invoke<void>('library_remove_history', { url }),
 
   downloadList: () => invoke<DownloadItem[]>('download_list'),
 

@@ -153,6 +153,11 @@ let modalReturnFocusSelector: string | null = null;
 let osTheme: 'light' | 'dark' = window.matchMedia('(prefers-color-scheme: dark)').matches
   ? 'dark'
   : 'light';
+let lastViewKey = '';
+let pendingProgress: { gallery: Gallery; page: number; total: number } | null = null;
+let progressSaveTimer: number | null = null;
+let hoverPrefetchTimer: number | null = null;
+const prefetchedDetailUrls = new Set<string>();
 
 let entries = new Map<string, Entry>();
 let downloads = new Map<number, DownloadItem>();
@@ -274,14 +279,14 @@ function excludedCatMask(): number {
 }
 
 // ---------- Data Loaders ----------
-async function loadCatalog(nextCursor: string | null = null) {
+async function loadCatalog(nextCursor: string | null = null, forceRefresh = false) {
   const seq = ++requestSeq;
   if (!isFeedSection(section)) section = 'front';
   view = section;
   cursor = nextCursor;
   loading = true;
   errorText = '';
-  renderShell();
+  renderShell(false, false);
   try {
     const data = await api.catalog({
       site: settings.site,
@@ -289,6 +294,7 @@ async function loadCatalog(nextCursor: string | null = null) {
       query,
       cats: excludedCatMask(),
       cursor: nextCursor,
+      forceRefresh,
     });
     if (seq !== requestSeq) return;
     catalog = data;
@@ -298,12 +304,12 @@ async function loadCatalog(nextCursor: string | null = null) {
   } finally {
     if (seq === requestSeq) {
       loading = false;
-      renderShell();
+      renderShell(false, true);
     }
   }
 }
 
-async function openDetail(url: string, overviewPage = 0) {
+async function openDetail(url: string, overviewPage = 0, forceRefresh = false) {
   const seq = ++requestSeq;
   if (view !== 'detail' && view !== 'reader') {
     savedScroll = document.querySelector('#content-scroller')?.scrollTop ?? 0;
@@ -313,9 +319,9 @@ async function openDetail(url: string, overviewPage = 0) {
   view = 'detail';
   loading = true;
   errorText = '';
-  renderShell();
+  renderShell(false, false);
   try {
-    const data = await api.detail(url, overviewPage);
+    const data = await api.detail(url, overviewPage, forceRefresh);
     if (seq !== requestSeq) return;
     detail = data;
   } catch (e) {
@@ -324,7 +330,7 @@ async function openDetail(url: string, overviewPage = 0) {
   } finally {
     if (seq === requestSeq) {
       loading = false;
-      renderShell();
+      renderShell(false, overviewPage === 0);
     }
   }
 }
@@ -378,24 +384,37 @@ async function persistSettingPatch(patch: Partial<AppSettings>) {
   }
 }
 
-function saveReadProgress(gallery: Gallery, page: number, total: number) {
+function flushReadProgress() {
+  if (progressSaveTimer !== null) {
+    window.clearTimeout(progressSaveTimer);
+    progressSaveTimer = null;
+  }
+  const job = pendingProgress;
+  if (!job) return;
+  pendingProgress = null;
   progressQueue = progressQueue.then(async () => {
     try {
       const updated = await api.libraryUpdate({
-        gallery,
+        gallery: job.gallery,
         favorite: null,
-        page,
-        total,
+        page: job.page,
+        total: job.total,
       });
-      entries.set(gallery.url, updated);
+      entries.set(job.gallery.url, updated);
     } catch {
       // non-fatal
     }
   });
 }
 
+function saveReadProgress(gallery: Gallery, page: number, total: number) {
+  pendingProgress = { gallery, page, total };
+  if (progressSaveTimer !== null) window.clearTimeout(progressSaveTimer);
+  progressSaveTimer = window.setTimeout(flushReadProgress, 1200);
+}
+
 // ---------- View Renderers ----------
-function renderCards(items: Gallery[], eagerCount = 8): string {
+function renderCards(items: Gallery[], eagerCount = 16): string {
   return `<div class="gallery-grid">${items
     .map((item, idx) => {
       const entry = entries.get(item.url);
@@ -531,14 +550,15 @@ function renderDetailView(): string {
         ? `<button type="button" class="btn" disabled>${icon('check', 15)}<span>已离线保存 (${dl.total} 页)</span></button>`
         : `<button type="button" class="btn" data-action="start-download">${icon('download', 15)}<span>继续下载 (${dl.completed}/${dl.total})</span></button>`;
 
-  const renderPreview = (item: PreviewItem) => {
+  const renderPreview = (item: PreviewItem, idx: number) => {
     let media = `<span class="preview-index">#${item.page}</span>`;
     if (item.thumb_url) {
       const tUrl = thumbSrc(item.thumb_url, g.url);
       if (item.sprite_x !== null && item.sprite_y !== null && item.width && item.height) {
         media = `<div class="preview-sprite" style="width:${item.width}px;height:${item.height}px;background-image:url('${esc(tUrl)}');background-position:${item.sprite_x}px ${item.sprite_y}px"></div>`;
       } else {
-        media = `<img src="${esc(tUrl)}" alt="第 ${item.page} 页" loading="lazy" decoding="async" />`;
+        const loadAttr = idx < 20 ? 'loading="eager"' : 'loading="lazy"';
+        media = `<img src="${esc(tUrl)}" alt="第 ${item.page} 页" ${loadAttr} decoding="async" />`;
       }
     }
     return `<button type="button" class="preview-tile" data-read-page="${item.page}">
@@ -885,7 +905,45 @@ function wireDialogFallbacks() {
   }
 }
 
-function renderShell(restoreScroll = false) {
+function wireSmoothImages(container: ParentNode) {
+  container.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
+    if (img.complete && img.naturalWidth > 0) {
+      img.classList.add('img-ready');
+    } else {
+      img.addEventListener('load', () => img.classList.add('img-ready'), { once: true });
+      img.addEventListener('error', () => img.classList.add('img-ready'), { once: true });
+    }
+  });
+}
+
+function toggleSidebarInPlace() {
+  sidebarCollapsed = !sidebarCollapsed;
+  const shell = document.querySelector('.app-shell');
+  if (!shell) {
+    renderShell(false, false);
+    return;
+  }
+  shell.classList.toggle('sidebar-collapsed', sidebarCollapsed);
+  const btn = shell.querySelector<HTMLButtonElement>('[data-action="toggle-sidebar"]');
+  if (btn) btn.setAttribute('aria-expanded', String(!sidebarCollapsed));
+}
+
+function syncThemeUiInPlace() {
+  const tm = themeButtonMeta();
+  const btn = document.querySelector<HTMLButtonElement>('[data-action="cycle-theme"]');
+  if (btn) {
+    btn.setAttribute('aria-label', tm.label);
+    btn.title = tm.title;
+    btn.innerHTML = icon(tm.iconName, 15);
+  }
+  document.querySelectorAll<HTMLButtonElement>('[data-theme-choice]').forEach((el) => {
+    const active = el.dataset.themeChoice === settings.theme;
+    el.classList.toggle('active', active);
+    el.setAttribute('aria-pressed', String(active));
+  });
+}
+
+function renderShell(restoreScroll = false, animate = false) {
   stopReaderTimers();
   syncWindowTitle();
 
@@ -926,10 +984,7 @@ function renderShell(restoreScroll = false) {
           <button type="button" class="seg-btn ${settings.site === 'private' ? 'active' : ''}" aria-pressed="${settings.site === 'private'}" data-site="private">${icon(session.has_igneous ? 'unlock' : 'lock', 12)}<span>里站</span></button>
         </div>`;
 
-  app.innerHTML = `<div class="app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''}">
-    <a class="skip-link" href="#content-scroller">跳到主内容</a>
-    <aside class="sidebar" aria-label="侧边导航">
-      <button type="button" class="account-header" data-action="open-settings"${view === 'settings' ? ' aria-current="page"' : ''}>
+  const sidebarHtml = `<button type="button" class="account-header" data-action="open-settings"${view === 'settings' ? ' aria-current="page"' : ''}>
         <span class="account-avatar" aria-hidden="true">${session.logged_in ? icon('check', 15) : icon('globe', 15)}</span>
         <span class="account-meta">
           <span class="account-name">${esc(acctName)}</span>
@@ -947,11 +1002,10 @@ function renderShell(restoreScroll = false) {
       <div class="sidebar-group">
         <div class="sidebar-group-title">资料库</div>
         ${LIBRARY_ITEMS.map(renderNavBtn).join('')}
-      </div>
-    </aside>
+      </div>`;
 
-    <header class="toolbar">
-      <div class="toolbar-leading">
+  const tm = themeButtonMeta();
+  const toolbarHtml = `<div class="toolbar-leading">
         <button type="button" class="icon-btn" data-action="toggle-sidebar" aria-label="显示或隐藏侧边栏" aria-expanded="${!sidebarCollapsed}" title="切换侧边栏 (Ctrl+B)">${icon('sidebar', 17)}</button>
         ${view === 'detail' ? `<button type="button" class="icon-btn" data-action="back-list" aria-label="返回上一页" title="返回 (Alt+←)">${icon('left', 18)}</button>` : ''}
       </div>
@@ -972,21 +1026,49 @@ function renderShell(restoreScroll = false) {
                <button type="button" class="icon-btn" data-action="refresh-catalog" aria-label="刷新列表" title="刷新">${icon('refresh', 15)}</button>`
             : ''
         }
-        ${(() => {
-          const tm = themeButtonMeta();
-          return `<button type="button" class="icon-btn" data-action="cycle-theme" aria-label="${esc(tm.label)}" title="${esc(tm.title)}">${icon(tm.iconName, 15)}</button>`;
-        })()}
-      </div>
-    </header>
+        <button type="button" class="icon-btn" data-action="cycle-theme" aria-label="${esc(tm.label)}" title="${esc(tm.title)}">${icon(tm.iconName, 15)}</button>
+      </div>`;
 
-    <main id="content-scroller" class="content-scroller" tabindex="-1">
-      <div class="content-inner">${pageHtml}</div>
-    </main>
-  </div>`;
+  let shell = document.querySelector<HTMLDivElement>('.app-shell');
+  if (!shell) {
+    app.innerHTML = `<div class="app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''}">
+      <a class="skip-link" href="#content-scroller">跳到主内容</a>
+      <aside id="sidebar-root" class="sidebar" aria-label="侧边导航">${sidebarHtml}</aside>
+      <header id="toolbar-root" class="toolbar">${toolbarHtml}</header>
+      <main id="content-scroller" class="content-scroller" tabindex="-1">
+        <div id="content-inner" class="content-inner"></div>
+      </main>
+    </div>`;
+    shell = document.querySelector<HTMLDivElement>('.app-shell')!;
+  } else {
+    shell.classList.toggle('sidebar-collapsed', sidebarCollapsed);
+    const sb = document.querySelector('#sidebar-root');
+    if (sb) sb.innerHTML = sidebarHtml;
+    const tb = document.querySelector('#toolbar-root');
+    const searchActive = document.activeElement?.id === 'search-input';
+    if (tb && !searchActive) tb.innerHTML = toolbarHtml;
+  }
 
-  if (restoreScroll) {
-    const scroller = document.querySelector('#content-scroller');
-    if (scroller) scroller.scrollTop = savedScroll;
+  const inner = document.querySelector<HTMLDivElement>('#content-inner');
+  if (inner) {
+    const viewKey = `${view}:${section}:${detailUrl}:${cursor ?? ''}`;
+    const shouldAnimate = animate || viewKey !== lastViewKey;
+    lastViewKey = viewKey;
+    inner.innerHTML = pageHtml;
+    wireSmoothImages(inner);
+    if (shouldAnimate && !loading) {
+      inner.classList.remove('view-enter');
+      void inner.offsetWidth;
+      inner.classList.add('view-enter');
+    } else {
+      inner.classList.remove('view-enter');
+    }
+  }
+
+  const scroller = document.querySelector('#content-scroller');
+  if (scroller) {
+    if (restoreScroll) scroller.scrollTop = savedScroll;
+    else if (animate && !loading) scroller.scrollTop = 0;
   }
   wireDialogFallbacks();
   renderStatusToast();
@@ -1266,6 +1348,7 @@ async function toggleFullscreen() {
 }
 
 async function exitReader() {
+  flushReadProgress();
   stopReaderTimers();
   if (readerFullscreen) {
     readerFullscreen = false;
@@ -1277,7 +1360,7 @@ async function exitReader() {
   }
   view = 'detail';
   void api.syncReaderChrome(false);
-  renderShell();
+  renderShell(false, true);
 }
 
 function openSettingsPage() {
@@ -1485,21 +1568,20 @@ app.addEventListener('click', async (event) => {
   if (button.dataset.themeChoice) {
     const nextTheme = button.dataset.themeChoice as AppSettings['theme'];
     await persistSettingPatch({ theme: nextTheme });
-    renderShell();
+    syncThemeUiInPlace();
     return;
   }
   if (button.dataset.catBit) {
     const bit = Number(button.dataset.catBit);
     if (excludedCats.has(bit)) excludedCats.delete(bit);
     else excludedCats.add(bit);
-    renderShell();
+    renderShell(false, false);
     return;
   }
 
   switch (button.dataset.action) {
     case 'toggle-sidebar':
-      sidebarCollapsed = !sidebarCollapsed;
-      renderShell();
+      toggleSidebarInPlace();
       break;
     case 'cycle-theme': {
       const nextTheme: AppSettings['theme'] =
@@ -1508,12 +1590,12 @@ app.addEventListener('click', async (event) => {
       const label =
         nextTheme === 'system' ? '跟随系统' : nextTheme === 'light' ? '浅色模式' : '深色模式';
       showStatus(`外观主题：${label}`);
-      renderShell();
+      syncThemeUiInPlace();
       break;
     }
     case 'toggle-scope':
       showScopeBar = !showScopeBar;
-      renderShell();
+      renderShell(false, false);
       break;
     case 'clear-search':
       query = '';
@@ -1522,13 +1604,13 @@ app.addEventListener('click', async (event) => {
       break;
     case 'clear-cats':
       excludedCats.clear();
-      renderShell();
+      renderShell(false, false);
       break;
     case 'apply-cats':
-      void loadCatalog(null);
+      void loadCatalog(null, true);
       break;
     case 'refresh-catalog':
-      void loadCatalog(cursor);
+      void loadCatalog(cursor, true);
       break;
     case 'page-prev-cat':
       if (catalog?.previous) void loadCatalog(catalog.previous);
@@ -1541,10 +1623,10 @@ app.addEventListener('click', async (event) => {
       view = section;
       errorText = '';
       loading = false;
-      renderShell(true);
+      renderShell(true, true);
       break;
     case 'retry-detail':
-      void openDetail(detailUrl);
+      void openDetail(detailUrl, 0, true);
       break;
     case 'open-settings':
       openSettingsPage();
@@ -1783,8 +1865,7 @@ document.addEventListener('keydown', (event) => {
   }
   if (event.ctrlKey && (event.key.toLowerCase() === 'b' || event.key === '\\') && view !== 'reader') {
     event.preventDefault();
-    sidebarCollapsed = !sidebarCollapsed;
-    renderShell();
+    toggleSidebarInPlace();
     return;
   }
   if (event.ctrlKey && event.key.toLowerCase() === 'f' && view !== 'reader') {
@@ -1917,7 +1998,7 @@ async function bootstrap() {
     osTheme = event.payload === 'dark' ? 'dark' : 'light';
     if (settings.theme === 'system') {
       applyTheme('system');
-      if (view !== 'reader') renderShell();
+      if (view !== 'reader') syncThemeUiInPlace();
     }
   });
 
@@ -1925,9 +2006,38 @@ async function bootstrap() {
     osTheme = ev.matches ? 'dark' : 'light';
     if (settings.theme === 'system') {
       applyTheme('system');
-      if (view !== 'reader') renderShell();
+      if (view !== 'reader') syncThemeUiInPlace();
     }
   });
+
+  // Hover-to-prefetch gallery details & preview thumbnails after 140ms hover
+  app.addEventListener('pointerover', (event) => {
+    const card = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('.gallery-card[data-open]');
+    const url = card?.dataset.open;
+    if (!url || prefetchedDetailUrls.has(url)) return;
+    if (hoverPrefetchTimer !== null) window.clearTimeout(hoverPrefetchTimer);
+    hoverPrefetchTimer = window.setTimeout(() => {
+      hoverPrefetchTimer = null;
+      if (prefetchedDetailUrls.size > 64) {
+        const first = prefetchedDetailUrls.values().next().value;
+        if (first) prefetchedDetailUrls.delete(first);
+      }
+      prefetchedDetailUrls.add(url);
+      void api.prefetchDetail(url).catch(() => {
+        prefetchedDetailUrls.delete(url);
+      });
+    }, 140);
+  });
+
+  app.addEventListener('pointerout', (event) => {
+    const card = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('.gallery-card[data-open]');
+    if (card && hoverPrefetchTimer !== null) {
+      window.clearTimeout(hoverPrefetchTimer);
+      hoverPrefetchTimer = null;
+    }
+  });
+
+  window.addEventListener('beforeunload', flushReadProgress);
 
   void loadCatalog(null);
 }

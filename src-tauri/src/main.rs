@@ -13,8 +13,7 @@ use auth::{BrowserSyncInfo, SyncServerState};
 use cache::{CacheStats, ImageCacheEngine};
 use config::{AppSettings, ConfigStore, SessionSummary};
 use gallery::{
-    Catalog, Detail, Gallery, ImageLimits, PRIVATE, PUBLIC, gallery_url, parse_gallery_id_token,
-    site_url,
+    Catalog, Detail, Gallery, PRIVATE, PUBLIC, gallery_url, parse_gallery_id_token, site_url,
 };
 use library::{DownloadItem, DownloadManager, Entry, Library};
 use net::{ExProbeResult, Network};
@@ -135,6 +134,7 @@ async fn catalog(
     query: String,
     cats: Option<u32>,
     cursor: Option<String>,
+    force_refresh: Option<bool>,
 ) -> Result<Catalog, String> {
     let host = match site.as_str() {
         "public" => PUBLIC,
@@ -142,7 +142,7 @@ async fn catalog(
         _ => return Err("未知的站点。".into()),
     };
 
-    let mut base = if let Some(cursor_str) = cursor.filter(|s| !s.is_empty()) {
+    let base = if let Some(cursor_str) = cursor.filter(|s| !s.is_empty()) {
         let mut parsed = Url::parse(&cursor_str)
             .ok()
             .filter(|u| site_url(u) && u.host_str() == Some(host))
@@ -168,35 +168,99 @@ async fn catalog(
         u
     };
 
-    // Request compact/extended view consistently (avoid minimal mode missing covers)
-    if base.path() == "/" && !base.query_pairs().any(|(k, _)| k == "inline_set") {
-        // Keep user's default layout unless empty
-        let _ = &mut base;
-    }
+    let cache_key = base.as_str().to_string();
+    let bypass = force_refresh.unwrap_or(false);
+    let parsed = if !bypass {
+        if let Some(hit) = state.cache.get_cached_catalog(&cache_key) {
+            hit
+        } else {
+            let document = state.network.html(base.clone()).await?;
+            let cat = gallery::parse_catalog(&base, &document)?;
+            state.cache.put_cached_catalog(cache_key, cat.clone());
+            cat
+        }
+    } else {
+        let document = state.network.html(base.clone()).await?;
+        let cat = gallery::parse_catalog(&base, &document)?;
+        state.cache.put_cached_catalog(cache_key, cat.clone());
+        cat
+    };
 
-    let document = state.network.html(base.clone()).await?;
-    gallery::parse_catalog(&base, &document)
+    // Immediately pre-warm all gallery covers over multiplexed HTTP/2 in Rust!
+    let cover_urls: Vec<String> = parsed
+        .galleries
+        .iter()
+        .filter_map(|g| g.cover.clone())
+        .collect();
+    state
+        .cache
+        .prewarm_thumbs(cover_urls, Some(base.to_string()));
+
+    Ok(parsed)
 }
 
-#[tauri::command]
-async fn detail(
-    state: State<'_, AppState>,
-    url: String,
-    overview_page: Option<usize>,
+async fn load_detail_inner(
+    state: &AppState,
+    url: &str,
+    overview_page: usize,
+    force_refresh: bool,
+    prewarm_pages: bool,
 ) -> Result<Detail, String> {
-    let base = checked_gallery(&url)?;
-    let p = overview_page.unwrap_or(0);
+    let base = checked_gallery(url)?;
     let mut fetch_url = base.clone();
-    if p > 0 {
-        fetch_url.query_pairs_mut().append_pair("p", &p.to_string());
+    if overview_page > 0 {
+        fetch_url
+            .query_pairs_mut()
+            .append_pair("p", &overview_page.to_string());
     }
-    let document = state.network.html(fetch_url).await?;
-    let parsed = gallery::parse_detail(&base, &document, p)?;
-    state.cache.seed_detail(&parsed).await;
+    let cache_key = fetch_url.as_str().to_string();
 
-    // Immediately pre-warm the first 4 pages (or resume page + next 3) in background
-    // while the user glances at the gallery detail page!
-    if p == 0 && parsed.total > 0 {
+    let parsed = if !force_refresh {
+        if let Some(hit) = state.cache.get_cached_detail(&cache_key) {
+            hit
+        } else {
+            let cell = state.cache.get_or_create_detail_cell(&cache_key);
+            let net = state.network.clone();
+            let cache = state.cache.clone();
+            let base_c = base.clone();
+            let fetch_c = fetch_url.clone();
+            let key_c = cache_key.clone();
+            let res = cell
+                .get_or_init(|| async move {
+                    let document = net.html(fetch_c).await?;
+                    let d = gallery::parse_detail(&base_c, &document, overview_page)?;
+                    cache.seed_detail(&d).await;
+                    cache.put_cached_detail(key_c, d.clone());
+                    Ok(d)
+                })
+                .await
+                .clone();
+            state.cache.finish_detail_cell(&cache_key);
+            res?
+        }
+    } else {
+        let document = state.network.html(fetch_url).await?;
+        let d = gallery::parse_detail(&base, &document, overview_page)?;
+        state.cache.seed_detail(&d).await;
+        state.cache.put_cached_detail(cache_key, d.clone());
+        d
+    };
+
+    // Immediately pre-warm cover + all unique detail preview sprites/thumbnails in Rust over HTTP/2!
+    let mut thumb_urls = Vec::with_capacity(parsed.previews.len() + 1);
+    if let Some(cov) = &parsed.gallery.cover {
+        thumb_urls.push(cov.clone());
+    }
+    for item in parsed.previews.values() {
+        if let Some(tu) = &item.thumb_url {
+            thumb_urls.push(tu.clone());
+        }
+    }
+    state
+        .cache
+        .prewarm_thumbs(thumb_urls, Some(parsed.gallery.url.clone()));
+
+    if prewarm_pages && overview_page == 0 && parsed.total > 0 {
         let resume_page = state
             .library
             .list()
@@ -214,6 +278,29 @@ async fn detail(
     }
 
     Ok(parsed)
+}
+
+#[tauri::command]
+async fn detail(
+    state: State<'_, AppState>,
+    url: String,
+    overview_page: Option<usize>,
+    force_refresh: Option<bool>,
+) -> Result<Detail, String> {
+    load_detail_inner(
+        &state,
+        &url,
+        overview_page.unwrap_or(0),
+        force_refresh.unwrap_or(false),
+        true,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn prefetch_detail(state: State<'_, AppState>, url: String) -> Result<(), String> {
+    let _ = load_detail_inner(&state, &url, 0, false, false).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -313,14 +400,8 @@ async fn import_cookies(
 #[tauri::command]
 fn logout(state: State<'_, AppState>) -> Result<SessionSummary, String> {
     state.config.clear_session()?;
+    state.cache.clear_metadata_caches();
     Ok(state.config.get_session().public_summary())
-}
-
-#[tauri::command]
-async fn get_image_limits(state: State<'_, AppState>) -> Result<Option<ImageLimits>, String> {
-    let url = Url::parse("https://e-hentai.org/home.php").expect("static url");
-    let html = state.network.html(url).await?;
-    Ok(gallery::parse_home_limits(&html))
 }
 
 #[tauri::command]
@@ -338,6 +419,7 @@ fn save_settings(
     let saved = state.config.save_settings(settings)?;
     if saved.proxy_url != old_proxy {
         state.network.rebuild_client()?;
+        state.cache.clear_metadata_caches();
     }
     apply_window_theme(&app, &saved.theme, false);
     Ok(saved)
@@ -374,11 +456,6 @@ fn library_update(
     total: Option<usize>,
 ) -> Result<Entry, String> {
     state.library.update(gallery, favorite, page, total)
-}
-
-#[tauri::command]
-fn library_remove_history(state: State<'_, AppState>, url: String) -> Result<(), String> {
-    state.library.remove_history(&url)
 }
 
 #[tauri::command]
@@ -576,6 +653,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             catalog,
             detail,
+            prefetch_detail,
             prefetch_pages,
             cached_pages,
             get_session,
@@ -586,7 +664,6 @@ fn main() {
             refresh_igneous,
             import_cookies,
             logout,
-            get_image_limits,
             get_settings,
             save_settings,
             sync_reader_chrome,
@@ -594,7 +671,6 @@ fn main() {
             clear_cache,
             library_list,
             library_update,
-            library_remove_history,
             download_list,
             download_start,
             download_pause,
