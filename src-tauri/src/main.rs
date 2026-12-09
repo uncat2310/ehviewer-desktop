@@ -38,18 +38,18 @@ mod win_chrome {
     }
 
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWA_CAPTION_COLOR: u32 = 35;
     const DWMWA_TEXT_COLOR: u32 = 36;
+    const DWMWCP_ROUND: u32 = 2;
 
     pub fn apply(window: &tauri::WebviewWindow, dark: bool, reader_active: bool) {
         let Ok(hwnd) = window.hwnd() else { return };
         let raw_hwnd = hwnd.0 as *mut c_void;
         let effective_dark = dark || reader_active;
         let dark_flag: u32 = if effective_dark { 1 } else { 0 };
+        let corner_pref: u32 = DWMWCP_ROUND;
         // Win32 COLORREF is 0x00BBGGRR:
-        // Reader: #0a0b0e -> 0x000E0B0A
-        // Dark:   #101216 -> 0x00161210
-        // Light:  #f4f5f8 -> 0x00F8F5F4
         let caption_color: u32 = if reader_active {
             0x000E_0B0A
         } else if dark {
@@ -57,11 +57,15 @@ mod win_chrome {
         } else {
             0x00F8_F5F4
         };
-        // Match caption text color to caption background so the top-left titlebar shows
-        // ONLY the clean app icon (while keeping "EhViewer Desktop" intact in Taskbar/Alt+Tab).
         let text_color: u32 = caption_color;
 
         unsafe {
+            let _ = DwmSetWindowAttribute(
+                raw_hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corner_pref as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
             let _ = DwmSetWindowAttribute(
                 raw_hwnd,
                 DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -137,6 +141,75 @@ fn checked_gallery(url: &str) -> Result<Url, String> {
     })
 }
 
+fn build_feed_base_url(
+    host: &str,
+    feed: Option<&str>,
+    query: &str,
+    cats: Option<u32>,
+) -> Url {
+    let path = match feed.unwrap_or("front") {
+        "popular" => "/popular",
+        "watched" => "/watched",
+        "favorites" => "/favorites.php",
+        _ => "/",
+    };
+    let mut u = Url::parse(&format!("https://{host}{path}")).expect("static url");
+    if let Some(mask) = cats.filter(|&m| m > 0) {
+        if path == "/" || path == "/watched" {
+            u.query_pairs_mut().append_pair("f_cats", &mask.to_string());
+        }
+    }
+    if !query.trim().is_empty() {
+        u.query_pairs_mut().append_pair("f_search", query.trim());
+    }
+    u
+}
+
+async fn fetch_catalog_url(
+    state: &AppState,
+    base: Url,
+    bypass: bool,
+    prewarm_covers: bool,
+) -> Result<Catalog, String> {
+    let cache_key = base.as_str().to_string();
+    let parsed = if !bypass {
+        if let Some(hit) = state.cache.get_cached_catalog(&cache_key) {
+            hit
+        } else {
+            let document = state.network.html(base.clone()).await?;
+            let cat = gallery::parse_catalog(&base, &document)?;
+            state.cache.put_cached_catalog(cache_key, cat.clone());
+            cat
+        }
+    } else {
+        let document = state.network.html(base.clone()).await?;
+        let cat = gallery::parse_catalog(&base, &document)?;
+        state.cache.put_cached_catalog(cache_key, cat.clone());
+        cat
+    };
+
+    if prewarm_covers {
+        let cover_urls: Vec<String> = parsed
+            .galleries
+            .iter()
+            .filter_map(|g| g.cover.clone())
+            .collect();
+        state
+            .cache
+            .prewarm_thumbs(cover_urls, Some(base.to_string()));
+    }
+
+    Ok(parsed)
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+struct CatalogJumpResult {
+    catalog: Catalog,
+    actual_page: usize,
+    approximate: bool,
+    discovered: Vec<(usize, String)>,
+}
+
 #[tauri::command]
 async fn catalog(
     state: State<'_, AppState>,
@@ -161,53 +234,139 @@ async fn catalog(
         parsed.set_fragment(None);
         parsed
     } else {
-        let path = match feed.as_deref().unwrap_or("front") {
-            "popular" => "/popular",
-            "watched" => "/watched",
-            "favorites" => "/favorites.php",
-            _ => "/",
-        };
-        let mut u = Url::parse(&format!("https://{host}{path}")).expect("static url");
-        if let Some(mask) = cats.filter(|&m| m > 0) {
-            if path == "/" || path == "/watched" {
-                u.query_pairs_mut().append_pair("f_cats", &mask.to_string());
+        build_feed_base_url(host, feed.as_deref(), &query, cats)
+    };
+
+    fetch_catalog_url(&state, base, force_refresh.unwrap_or(false), true).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn catalog_jump(
+    state: State<'_, AppState>,
+    site: String,
+    feed: Option<String>,
+    query: String,
+    cats: Option<u32>,
+    start_cursor: Option<String>,
+    start_page: usize,
+    target_page: usize,
+    total_pages: Option<usize>,
+    last_url: Option<String>,
+) -> Result<CatalogJumpResult, String> {
+    let host = match site.as_str() {
+        "public" => PUBLIC,
+        "private" => PRIVATE,
+        _ => return Err("未知的站点。".into()),
+    };
+    let target = target_page.max(1);
+    let base_first = build_feed_base_url(host, feed.as_deref(), &query, cats);
+
+    if target == 1 {
+        let cat = fetch_catalog_url(&state, base_first.clone(), false, true).await?;
+        return Ok(CatalogJumpResult {
+            actual_page: 1,
+            approximate: false,
+            discovered: vec![(1, base_first.to_string())],
+            catalog: cat,
+        });
+    }
+
+    if let (Some(tp), Some(last_str)) = (total_pages, last_url.filter(|s| !s.is_empty())) {
+        if target >= tp {
+            if let Ok(mut parsed) = Url::parse(&last_str) {
+                if site_url(&parsed) && parsed.host_str() == Some(host) {
+                    parsed.set_fragment(None);
+                    let cat = fetch_catalog_url(&state, parsed.clone(), false, true).await?;
+                    return Ok(CatalogJumpResult {
+                        actual_page: tp.max(1),
+                        approximate: false,
+                        discovered: vec![(tp.max(1), parsed.to_string())],
+                        catalog: cat,
+                    });
+                }
             }
         }
-        if !query.trim().is_empty() {
-            u.query_pairs_mut().append_pair("f_search", query.trim());
-        }
-        u
-    };
+    }
 
-    let cache_key = base.as_str().to_string();
-    let bypass = force_refresh.unwrap_or(false);
-    let parsed = if !bypass {
-        if let Some(hit) = state.cache.get_cached_catalog(&cache_key) {
-            hit
+    let start_pg = start_page.max(1);
+    let diff = target.abs_diff(start_pg);
+    let max_hops = 8usize;
+
+    if diff <= max_hops {
+        let mut current_url = if let Some(cs) = start_cursor.filter(|s| !s.is_empty()) {
+            Url::parse(&cs)
+                .ok()
+                .filter(|u| site_url(u) && u.host_str() == Some(host))
+                .unwrap_or_else(|| base_first.clone())
         } else {
-            let document = state.network.html(base.clone()).await?;
-            let cat = gallery::parse_catalog(&base, &document)?;
-            state.cache.put_cached_catalog(cache_key, cat.clone());
-            cat
+            base_first.clone()
+        };
+        current_url.set_fragment(None);
+
+        let mut cur_page = start_pg;
+        let mut discovered = vec![(cur_page, current_url.to_string())];
+        let mut current_cat = fetch_catalog_url(&state, current_url, false, diff == 0).await?;
+
+        let going_forward = target > cur_page;
+        for step in 0..diff {
+            let next_str = if going_forward {
+                current_cat.next.clone()
+            } else {
+                current_cat.previous.clone()
+            };
+            let Some(ns) = next_str else {
+                break;
+            };
+            let Ok(mut next_url) = Url::parse(&ns) else {
+                break;
+            };
+            if !site_url(&next_url) || next_url.host_str() != Some(host) {
+                break;
+            }
+            next_url.set_fragment(None);
+            cur_page = if going_forward {
+                cur_page + 1
+            } else {
+                cur_page.saturating_sub(1).max(1)
+            };
+            discovered.push((cur_page, next_url.to_string()));
+            let is_final = step + 1 == diff;
+            current_cat = fetch_catalog_url(&state, next_url, false, is_final).await?;
         }
-    } else {
-        let document = state.network.html(base.clone()).await?;
-        let cat = gallery::parse_catalog(&base, &document)?;
-        state.cache.put_cached_catalog(cache_key, cat.clone());
-        cat
-    };
 
-    // Immediately pre-warm all gallery covers over multiplexed HTTP/2 in Rust!
-    let cover_urls: Vec<String> = parsed
-        .galleries
-        .iter()
-        .filter_map(|g| g.cover.clone())
-        .collect();
-    state
-        .cache
-        .prewarm_thumbs(cover_urls, Some(base.to_string()));
+        // Ensure covers on the landing page are prewarmed even if we hit the end early
+        let cover_urls: Vec<String> = current_cat
+            .galleries
+            .iter()
+            .filter_map(|g| g.cover.clone())
+            .collect();
+        state
+            .cache
+            .prewarm_thumbs(cover_urls, Some(current_cat.current_url.clone()));
 
-    Ok(parsed)
+        return Ok(CatalogJumpResult {
+            actual_page: cur_page,
+            approximate: false,
+            discovered,
+            catalog: current_cat,
+        });
+    }
+
+    // Distant page jump: use E-Hentai's native ?range=1..99 percentage jump in a single request
+    let mut range_url = base_first;
+    let total_est = total_pages.unwrap_or(target.saturating_mul(2)).max(2);
+    let pct = (((target.saturating_sub(1) as f64) / ((total_est.saturating_sub(1)) as f64)) * 100.0)
+        .round()
+        .clamp(1.0, 99.0) as u32;
+    range_url.query_pairs_mut().append_pair("range", &pct.to_string());
+    let cat = fetch_catalog_url(&state, range_url.clone(), false, true).await?;
+    Ok(CatalogJumpResult {
+        actual_page: target.min(total_est),
+        approximate: true,
+        discovered: vec![(target.min(total_est), range_url.to_string())],
+        catalog: cat,
+    })
 }
 
 async fn load_detail_inner(
@@ -796,6 +955,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             catalog,
+            catalog_jump,
             detail,
             prefetch_detail,
             prefetch_pages,

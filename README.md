@@ -31,19 +31,19 @@
     <td align="center" width="50%">
       <img src="docs/images/preview-gallery-light.png" alt="浅色画廊与毛玻璃右键菜单" />
       <br />
-      <sub><b>画廊主视图（浅色）</b> · 悬浮侧栏、居中双站切换与原生 Popover 毛玻璃右键菜单</sub>
+      <sub><b>画廊主视图（浅色）</b> · 无边框统一顶栏与品牌 Logo、极简侧栏、悬浮分类筛选与完整页码跳转</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/preview-reader.png" alt="沉浸式双页阅读器" />
+      <img src="docs/images/preview-reader.png" alt="沉浸式阅读器" />
       <br />
-      <sub><b>沉浸式阅读器</b> · 双页日漫 / 条漫切换、独立悬浮胶囊 HUD 与极速预载</sub>
+      <sub><b>沉浸式阅读器</b> · 精炼悬浮毛玻璃胶囊、无嵌套极简下拉、定制进度条与点击跳页</sub>
     </td>
   </tr>
   <tr>
     <td align="center" colspan="2">
-      <img src="docs/images/preview-settings-dark.png" alt="深色账号设置与缓存管理" width="76%" />
+      <img src="docs/images/preview-settings-dark.png" alt="深色离线下载与账号设置" width="76%" />
       <br />
-      <sub><b>账号与缓存设置（深色）</b> · 自动里站通行证同步、三态主题与磁盘/内存分池缓存可视化</sub>
+      <sub><b>离线下载与深色主题</b> · 固定列像素对齐下载行、就地刷新进度、一键阅读与 ZIP/CBZ 压缩包导出</sub>
     </td>
   </tr>
 </table>
@@ -52,19 +52,20 @@
 
 - **极速图片与缓存引擎**：通过自定义 `ehimg://` 协议直接由 Rust 后端拉流，支持 HTTP/2 18 槽位缩略图并发预热、分池有界内存 LRU 缓存、零多余元数据异步磁盘缓存与 7 秒 H@H (`?nl=`) 自动切线重试；支持列表与详情元数据持久化缓存，并可在设置中自定义 TTL、磁盘与内存上限。
 - **无痛表站 / 里站同步**：支持直接复用系统默认浏览器登录态一键回传（`GET /sync`），并自动探测获取里站通行证（`igneous`）；同时也保留内置 WebView2 登录窗口与手动粘贴 Cookie 兜底方案。
-- **多模式沉浸阅读器**：支持 **单页**、**双页 · 日漫（右至左）**、**双页 · 左至右** 与 **条漫长图** 四种阅读模式，适配适应窗口 / 适应宽度 / 原始尺寸缩放；支持鼠标滚轮与键盘丝滑翻页，点击画面或短暂停留自动隐去悬浮胶囊控制栏。
-- **定制毛玻璃右键菜单**：画廊卡片与阅读器画面均内置原生 Popover 毛玻璃右键菜单，支持继续/离线阅读、一键分享画廊（标题 + 链接 / 仅链接）、另存当前原图、切换 H@H 节点重载、导出压缩包与移除历史记录。
-- **高速离线下载与归档导出**：6 并发下载器自动断点续传，下载完成后直接本地 0ms 秒开离线阅读，并支持通过纯 Rust UTF-8 引擎一键导出为 `.zip` / `.cbz` 漫画归档备份。
-- **Windows 原生外观体验**：支持 **跟随系统 / 浅色 / 深色** 三态主题；启动期预注入 DWM 标题栏颜色与 WebView2 底色，切换主题时单帧原子同步，彻底告别启动与切色时的闪烁或割裂感。
+- **完整分页跳转与标签进度记忆**：底部提供首页 / 上一页 / 智能页码 / 下一页 / 尾页与输入页码直达（近距精确步进 + 远距单请求范围定位）；在侧栏切换不同频道或表/里站时自动记忆各标签当前页码与滚动位置，切回 0ms 还原不重置。
+- **悬浮毛玻璃筛选与右键菜单**：分类筛选采用原生 Popover + CSS Anchor Positioning 悬浮毛玻璃面板，关闭自动生效、不挤动列表布局；画廊卡片与阅读器均配备定制毛玻璃右键菜单，支持一键分享、另存原图、换源重载与压缩包导出。
+- **多模式沉浸阅读器**：支持 **单页**、**双页 · 日漫（右至左）**、**双页 · 左至右** 与 **条漫长图** 四种模式；顶部 Clear Liquid Glass 胶囊集成无嵌套边框模式切换，底部配备定制进度滑块、点击页码直跳与紧凑预载状态指示。
+- **像素对齐离线下载与归档导出**：6 并发下载器自动断点续传，进度就地无闪烁刷新；支持本地 0ms 秒开离线阅读，并可通过纯 Rust UTF-8 引擎一键导出为 `.zip` / `.cbz` 漫画归档备份。
+- **Windows 11 无边框原生质感**：统一 48px 磨砂顶栏集成醒目品牌 Logo、表/里站居中切换与原生比例窗口控制键，配合 Windows 11 原生圆角与单帧原子三态主题切换，彻底告别启动与切色闪烁。
 
 ### 下载安装
 
-前往 [Releases 页面](https://github.com/uncat2310/ehviewer-desktop/releases/latest) 下载最新版本（当前为 **`v1.5.2`**）：
+前往 [Releases 页面](https://github.com/uncat2310/ehviewer-desktop/releases/latest) 下载最新版本（当前为 **`v1.6.0`**）：
 
 | 版本 | 文件名 | 说明 |
 | :--- | :--- | :--- |
-| **绿色免安装版（推荐）** | `EhViewer-Desktop_1.5.2_x64_portable.exe` | 单文件双击即用，无需安装；配置与缓存自动保存于 `%LOCALAPPDATA%\org.ehviewer.desktop\` |
-| **标准安装版** | `EhViewer-Desktop_1.5.2_x64-setup.exe` | 标准 Windows NSIS 安装包，自动创建开始菜单与桌面快捷方式 |
+| **绿色免安装版（推荐）** | `EhViewer-Desktop_1.6.0_x64_portable.exe` | 单文件双击即用，无需安装；配置与缓存自动保存于 `%LOCALAPPDATA%\org.ehviewer.desktop\` |
+| **标准安装版** | `EhViewer-Desktop_1.6.0_x64-setup.exe` | 标准 Windows NSIS 安装包，自动创建开始菜单与桌面快捷方式 |
 
 > 系统要求：Windows 10 / 11 (x64)，内置或已安装 Microsoft Edge WebView2 Runtime（Windows 11 默认自带）。
 
@@ -112,25 +113,26 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 > Note: All showcase screenshots are rendered with sanitized placeholder credentials and original SFW sample artwork.
 
-- **Gallery Grid & Frosted Context Menu (Light)** — see preview above (`docs/images/preview-gallery-light.png`)
-- **Immersive Double-Page Reader** — see preview above (`docs/images/preview-reader.png`)
-- **Account, Theme & Cache Controls (Dark)** — see preview above (`docs/images/preview-settings-dark.png`)
+- **Gallery Grid, Floating Filter & Pagination (Light)** — see preview above (`docs/images/preview-gallery-light.png`)
+- **Immersive Reader & Clear Glass HUD** — see preview above (`docs/images/preview-reader.png`)
+- **Aligned Offline Downloads (Dark)** — see preview above (`docs/images/preview-settings-dark.png`)
 
 ### Key Features
 
 - **High-Speed Image & Metadata Engine**: Custom `ehimg://` protocol served directly from Rust with an 18-slot HTTP/2 thumbnail pre-warmer, split bounded RAM LRU cache, async disk cache, 7-second H@H (`?nl=`) node failover, and configurable persistent catalog/detail metadata caching.
 - **Frictionless Sign-In & ExHentai Sync**: Reuse your default browser session with one-click local sync (`GET /sync`) and automatic ExHentai `igneous` cookie probing, plus built-in WebView2 login and manual cookie import fallbacks.
-- **Multi-Mode Immersive Reader**: Switch seamlessly between **Single Page**, **Double Page (Manga RTL)**, **Double Page (LTR)**, and **Webtoon** vertical scroll, with fit-to-window / fit-to-width / original scaling, mouse-wheel & keyboard paging, and auto-hiding Clear Liquid Glass HUD capsules.
-- **Bespoke Popover Context Menus**: Right-click any gallery card or reader page for quick actions—resume or read offline, share gallery title & URL, save the current full-res image, reload via an alternate H@H node, export to archive, or remove from history.
-- **Parallel Offline Downloads & ZIP/CBZ Export**: 6-worker parallel downloader with instant local offline reading and a pure-Rust UTF-8 archive exporter (`.zip` / `.cbz`) via the native Windows Save dialog.
-- **Native Windows 11 Polish**: **System / Light / Dark** appearance modes with pre-applied DWM titlebar tinting and atomic single-frame theme switching—zero startup flash and zero titlebar color lag.
+- **Full Pagination, Page Jump & Per-Tab Memory**: Navigate with First / Prev / numbered page pills / Next / Last and direct page jump (exact cursor stepping for nearby pages, single-request range jump for distant pages), while preserving each tab's exact page and scroll offset across sidebar switches with 0ms instant restore.
+- **Floating Filter Popover & Bespoke Context Menus**: Native Popover + CSS Anchor Positioning category filter with spring motion and auto-apply on dismiss, plus frosted context menus on gallery cards and reader pages for sharing, saving full-res images, H@H reload, and ZIP/CBZ export.
+- **Multi-Mode Immersive Reader**: Switch seamlessly between **Single Page**, **Double Page (Manga RTL)**, **Double Page (LTR)**, and **Webtoon** vertical scroll inside a refined Clear Liquid Glass HUD featuring borderless controls, a custom precision scrubber, clickable inline page jump, and a compact preload indicator.
+- **Aligned Offline Downloads & ZIP/CBZ Export**: 6-worker parallel downloader with pixel-aligned action slots, flicker-free in-place progress updates, instant offline reading, and a pure-Rust UTF-8 `.zip` / `.cbz` exporter.
+- **Frameless Windows 11 Craft**: Unified 48px frosted top bar with a prominent brand logo, native Windows 11 rounded corners, custom window controls, and atomic single-frame **System / Light / Dark** switching with zero flash.
 
 ### Download
 
-Grab the latest release (**`v1.5.2`**) from [GitHub Releases](https://github.com/uncat2310/ehviewer-desktop/releases/latest):
+Grab the latest release (**`v1.6.0`**) from [GitHub Releases](https://github.com/uncat2310/ehviewer-desktop/releases/latest):
 
-- **Portable Single EXE (Recommended)**: `EhViewer-Desktop_1.5.2_x64_portable.exe` — run directly with no installation required (app data is stored under `%LOCALAPPDATA%\org.ehviewer.desktop\`).
-- **Windows Installer**: `EhViewer-Desktop_1.5.2_x64-setup.exe` — standard NSIS installer.
+- **Portable Single EXE (Recommended)**: `EhViewer-Desktop_1.6.0_x64_portable.exe` — run directly with no installation required (app data is stored under `%LOCALAPPDATA%\org.ehviewer.desktop\`).
+- **Windows Installer**: `EhViewer-Desktop_1.6.0_x64-setup.exe` — standard NSIS installer.
 
 ### Keyboard Shortcuts
 

@@ -268,9 +268,18 @@ impl DownloadManager {
                         return Ok(0);
                     }
                     let bytes = img.bytes.clone();
-                    let wrote = tokio::task::spawn_blocking(move || fs::write(&dl_bin, &*bytes).is_ok())
-                        .await
-                        .unwrap_or(false);
+                    let flag_write = flag_c.clone();
+                    let wrote = tokio::task::spawn_blocking(move || {
+                        if flag_write.load(Ordering::SeqCst) {
+                            return false;
+                        }
+                        fs::write(&dl_bin, &*bytes).is_ok()
+                    })
+                    .await
+                    .unwrap_or(false);
+                    if flag_c.load(Ordering::SeqCst) {
+                        return Ok(0);
+                    }
                     if wrote {
                         Ok(page)
                     } else {
@@ -320,6 +329,12 @@ impl DownloadManager {
                 }
             }
 
+            if let Ok(mut flags) = manager.cancel_flags.lock() {
+                if flags.get(&gid).is_some_and(|f| Arc::ptr_eq(f, &cancel_flag)) {
+                    flags.remove(&gid);
+                }
+            }
+
             if cancel_flag.load(Ordering::SeqCst) {
                 manager.set_status(&app, gid, "paused", completed, "", true);
             } else if !failed_err.is_empty() {
@@ -349,7 +364,11 @@ impl DownloadManager {
     }
 
     pub fn delete(&self, app: &AppHandle, gid: u64) -> Result<(), String> {
-        let _ = self.pause(app, gid);
+        if let Ok(mut flags) = self.cancel_flags.lock() {
+            if let Some(flag) = flags.remove(&gid) {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
         {
             let mut items = self.items.lock().map_err(|_| "下载列表锁异常")?;
             items.remove(&gid);

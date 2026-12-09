@@ -4,6 +4,7 @@ import type {
   BrowserSyncInfo,
   CacheStats,
   Catalog,
+  CatalogJumpResult,
   Detail,
   DownloadItem,
   Entry,
@@ -49,6 +50,18 @@ export const api = {
     cursor?: string | null;
     forceRefresh?: boolean;
   }) => invoke<Catalog>('catalog', args),
+
+  catalogJump: (args: {
+    site: Site;
+    feed?: string;
+    query: string;
+    cats?: number;
+    startCursor?: string | null;
+    startPage: number;
+    targetPage: number;
+    totalPages?: number | null;
+    lastUrl?: string | null;
+  }) => invoke<CatalogJumpResult>('catalog_jump', args),
 
   detail: (url: string, overviewPage = 0, forceRefresh = false) =>
     invoke<Detail>('detail', { url, overviewPage, forceRefresh }),

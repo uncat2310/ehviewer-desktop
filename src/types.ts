@@ -15,9 +15,20 @@ export interface Gallery {
 
 export interface Catalog {
   galleries: Gallery[];
-  next: string | null;
+  first: string | null;
   previous: string | null;
+  next: string | null;
+  last: string | null;
   total_hint: string;
+  total_results: number | null;
+  current_url: string;
+}
+
+export interface CatalogJumpResult {
+  catalog: Catalog;
+  actual_page: number;
+  approximate: boolean;
+  discovered: Array<[number, string]>;
 }
 
 export interface TagGroup {

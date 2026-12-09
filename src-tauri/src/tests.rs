@@ -16,6 +16,10 @@ fn accepts_hath_and_direct_ip_image_urls() {
         &Url::parse("https://ehgt.org/t/ab/cd/12345_l.jpg").unwrap()
     ));
     assert!(!image_url(&Url::parse("https://127.0.0.1:8080/a.jpg").unwrap()));
+    assert!(!image_url(&Url::parse("https://192.168.1.1/a.jpg").unwrap()));
+    assert!(!image_url(&Url::parse("https://10.0.0.5/a.jpg").unwrap()));
+    assert!(!image_url(&Url::parse("http://169.254.169.254/latest/meta-data").unwrap()));
+    assert!(!image_url(&Url::parse("https://[fe80::1]/a.jpg").unwrap()));
     assert!(!image_url(&Url::parse("https://evil.example.com/a.jpg").unwrap()));
 }
 
@@ -70,7 +74,13 @@ fn parses_catalog_and_detail_with_grouped_tags() {
             <td class="gl4c glhide"><div><a>AuthorA</a></div><div>32 pages</div></td>
           </tr>
         </table>
-        <a id="dnext" href="https://e-hentai.org/?next=1001">Next</a>
+        <div class="searchtext"><p>Found 1,760,701 results.</p></div>
+        <div class="searchnav">
+          <div><a id="dfirst" href="https://e-hentai.org/">First</a></div>
+          <div><a id="dprev" href="https://e-hentai.org/?prev=1002">Prev</a></div>
+          <div><a id="dnext" href="https://e-hentai.org/?next=1001">Next</a></div>
+          <div><a id="dlast" href="https://e-hentai.org/?prev=1">Last</a></div>
+        </div>
     </body></html>"#;
 
     let cat = parse_catalog(&base, html).unwrap();
@@ -79,6 +89,10 @@ fn parses_catalog_and_detail_with_grouped_tags() {
     assert_eq!(cat.galleries[0].pages, 32);
     assert_eq!(cat.galleries[0].language, "chinese");
     assert!(cat.next.is_some());
+    assert!(cat.previous.is_some());
+    assert!(cat.last.as_deref() == Some("https://e-hentai.org/?prev=1"));
+    assert_eq!(cat.total_results, Some(1_760_701));
+    assert_eq!(cat.current_url, "https://e-hentai.org/");
 
     let detail_base = Url::parse("https://e-hentai.org/g/1001/abcdef1234/").unwrap();
     let detail_html = r#"<html><body>

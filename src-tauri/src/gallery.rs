@@ -27,11 +27,31 @@ pub struct Gallery {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Catalog {
     pub galleries: Vec<Gallery>,
-    pub next: Option<String>,
+    pub first: Option<String>,
     pub previous: Option<String>,
+    pub next: Option<String>,
+    pub last: Option<String>,
     pub total_hint: String,
+    pub total_results: Option<u64>,
+    pub current_url: String,
+}
+
+impl Default for Catalog {
+    fn default() -> Self {
+        Self {
+            galleries: Vec::new(),
+            first: None,
+            previous: None,
+            next: None,
+            last: None,
+            total_hint: String::new(),
+            total_results: None,
+            current_url: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -109,9 +129,28 @@ pub fn image_url(url: &Url) -> bool {
         return false;
     };
     let lower = host.to_ascii_lowercase();
-    // Allow direct IPv4 or IPv6 H@H nodes (excluding loopback/link-local)
+    // Allow direct public IPv4 or IPv6 H@H nodes (reject loopback/private/link-local to prevent SSRF)
     if let Ok(ip) = lower.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
-        return !ip.is_loopback() && !ip.is_unspecified();
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                !v4.is_loopback()
+                    && !v4.is_private()
+                    && !v4.is_link_local()
+                    && !v4.is_broadcast()
+                    && !v4.is_unspecified()
+                    && !v4.is_multicast()
+            }
+            std::net::IpAddr::V6(v6) => {
+                let seg0 = v6.segments()[0];
+                let is_ula = (seg0 & 0xfe00) == 0xfc00;
+                let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+                !v6.is_loopback()
+                    && !v6.is_unspecified()
+                    && !v6.is_multicast()
+                    && !is_ula
+                    && !is_link_local
+            }
+        };
     }
     let matches_suffix = |suffix: &str| {
         lower == suffix
@@ -413,6 +452,13 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
             .map(Into::into)
     };
 
+    let first = cursor("#dfirst[href], #ufirst[href]").or_else(|| {
+        root.select(&select(".ptt td a[href]"))
+            .find(|a| clean_text(*a) == "1")
+            .and_then(|a| base.join(a.attr("href")?).ok())
+            .filter(|u| site_url(u) && u.host_str() == base.host_str() && u != base)
+            .map(Into::into)
+    });
     let next = cursor("#dnext[href], #unext[href]").or_else(|| {
         root.select(&select(".ptt td a[href]"))
             .find(|a| clean_text(*a) == ">")
@@ -427,15 +473,31 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
             .filter(|u| site_url(u) && u.host_str() == base.host_str() && u != base)
             .map(Into::into)
     });
+    let last = cursor("#dlast[href], #ulast[href]");
 
     let total_hint = text(root, ".searchtext");
+    let total_results = parse_total_results(&total_hint);
 
     Ok(Catalog {
         galleries,
-        next,
+        first,
         previous,
+        next,
+        last,
         total_hint,
+        total_results,
+        current_url: base.as_str().to_string(),
     })
+}
+
+fn parse_total_results(hint: &str) -> Option<u64> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?i)found\s+(?:about\s+)?([\d,]+)\s+results?").expect("regex")
+    });
+    re.captures(hint)
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().replace(',', "").parse::<u64>().ok())
 }
 
 fn parse_sprite_style(base: &Url, style: &str) -> (Option<String>, Option<i32>, Option<i32>, Option<u32>, Option<u32>) {
