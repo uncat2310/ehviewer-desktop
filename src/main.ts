@@ -363,9 +363,17 @@ async function openDetail(url: string, overviewPage = 0, forceRefresh = false) {
   }
 }
 
-function applyTheme(theme: AppSettings['theme']) {
-  const resolved: 'light' | 'dark' = theme === 'system' ? osTheme : theme;
-  document.documentElement.dataset.theme = resolved;
+function applyTheme(theme: AppSettings['theme'], resolvedOverride?: 'light' | 'dark') {
+  const resolved: 'light' | 'dark' = resolvedOverride ?? (theme === 'system' ? osTheme : theme);
+  const root = document.documentElement;
+  if (root.dataset.theme === resolved) return;
+  root.classList.add('theme-switching');
+  root.dataset.theme = resolved;
+  // Flush styles while transitions are disabled so titlebar, toolbar, sidebar, canvas & text flip in 1 frame
+  void root.offsetHeight;
+  requestAnimationFrame(() => {
+    root.classList.remove('theme-switching');
+  });
 }
 
 function themeButtonMeta(): { iconName: string; title: string; label: string } {
@@ -392,21 +400,21 @@ function themeButtonMeta(): { iconName: string; title: string; label: string } {
 }
 
 async function persistSettingPatch(patch: Partial<AppSettings>) {
+  const themeChanged = patch.theme !== undefined && patch.theme !== settings.theme;
   settings = { ...settings, ...patch };
-  applyTheme(settings.theme);
+  if (themeChanged) {
+    // Flip Windows DWM titlebar FIRST (<0.5ms, zero disk I/O), then flip CSS & UI controls in the exact same frame!
+    try {
+      const resolved = await api.applyThemeNow(settings.theme);
+      if (settings.theme === 'system') osTheme = resolved;
+      applyTheme(settings.theme, resolved);
+    } catch {
+      applyTheme(settings.theme);
+    }
+    syncThemeUiInPlace();
+  }
   try {
     settings = await api.saveSettings(settings);
-    if (settings.theme === 'system') {
-      try {
-        const winTheme = await getCurrentWindow().theme();
-        if (winTheme === 'dark' || winTheme === 'light') {
-          osTheme = winTheme;
-        }
-      } catch {
-        // ignore
-      }
-      applyTheme('system');
-    }
   } catch (e) {
     showStatus(`保存设置失败：${errMsg(e)}`);
   }

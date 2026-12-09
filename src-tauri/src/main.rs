@@ -84,9 +84,9 @@ mod win_chrome {
     }
 }
 
-fn apply_window_theme(app: &AppHandle, theme_pref: &str, reader_active: bool) {
+fn apply_window_theme(app: &AppHandle, theme_pref: &str, reader_active: bool) -> bool {
     let Some(win) = app.get_webview_window("main") else {
-        return;
+        return false;
     };
     let tauri_theme = if reader_active {
         Some(Theme::Dark)
@@ -117,6 +117,7 @@ fn apply_window_theme(app: &AppHandle, theme_pref: &str, reader_active: bool) {
     if !reader_active && theme_pref == "system" {
         let _ = app.emit("os-theme-changed", if is_dark { "dark" } else { "light" });
     }
+    is_dark
 }
 
 struct AppState {
@@ -420,12 +421,26 @@ fn get_settings(state: State<'_, AppState>) -> AppSettings {
 }
 
 #[tauri::command]
+fn apply_theme_now(app: AppHandle, theme: String) -> String {
+    // Runs immediately with zero disk fsync so DWM titlebar flips in the exact same frame as CSS
+    let is_dark = apply_window_theme(&app, &theme, false);
+    if is_dark {
+        "dark".to_string()
+    } else {
+        "light".to_string()
+    }
+}
+
+#[tauri::command]
 fn save_settings(
     app: AppHandle,
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
     let old = state.config.get_settings();
+    if settings.theme != old.theme {
+        let _ = apply_window_theme(&app, &settings.theme, false);
+    }
     let saved = state.config.save_settings(settings)?;
     if saved.proxy_url != old.proxy_url {
         state.network.rebuild_client()?;
@@ -440,7 +455,6 @@ fn save_settings(
             cache_c.prune_disk_cache_if_needed();
         });
     }
-    apply_window_theme(&app, &saved.theme, false);
     Ok(saved)
 }
 
@@ -795,6 +809,7 @@ fn main() {
             import_cookies,
             logout,
             get_settings,
+            apply_theme_now,
             save_settings,
             sync_reader_chrome,
             show_main_window,

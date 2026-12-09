@@ -87,6 +87,9 @@ export const api = {
 
   getSettings: () => invoke<AppSettings>('get_settings'),
 
+  applyThemeNow: (theme: AppSettings['theme']) =>
+    invoke<'light' | 'dark'>('apply_theme_now', { theme }),
+
   saveSettings: (settings: AppSettings) =>
     invoke<AppSettings>('save_settings', { settings }),
 

@@ -265,6 +265,14 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 }
 .skip-link:focus { transform: translateY(0); }
 
+/* Suppress color transitions for 1 frame during theme flips so DWM titlebar & CSS switch atomically */
+:root.theme-switching,
+:root.theme-switching *,
+:root.theme-switching *::before,
+:root.theme-switching *::after {
+  transition: none !important;
+}
+
 /* ---------- Two-Layer Desktop Split View ---------- */
 .app-shell {
   position: relative;
@@ -272,7 +280,6 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   width: 100vw;
   overflow: hidden;
   background: var(--canvas);
-  transition: background-color 180ms ease;
 }
 
 .content-scroller {
@@ -346,7 +353,7 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   gap: 16px;
   overflow-y: auto;
   will-change: transform, opacity;
-  transition: transform 220ms var(--ease-out), opacity 160ms ease, background-color 180ms ease;
+  transition: transform 220ms var(--ease-out), opacity 160ms ease;
 }
 
 .app-shell.sidebar-collapsed .sidebar {
@@ -450,7 +457,7 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   -webkit-backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
   backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
   border-bottom: 1px solid var(--sep);
-  transition: left 220ms var(--ease-out), background-color 180ms ease, border-color 180ms ease;
+  transition: left 220ms var(--ease-out);
 }
 
 .toolbar::after {
@@ -1172,7 +1179,6 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   border: 1px solid var(--sep);
   border-radius: 13px;
   overflow: hidden;
-  transition: background-color 180ms ease, border-color 180ms ease;
 }
 
 .inset-row {
