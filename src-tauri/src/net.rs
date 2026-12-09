@@ -51,6 +51,10 @@ impl Network {
             .clone()
     }
 
+    pub fn raw_client(&self) -> Client {
+        self.client()
+    }
+
     pub fn session(&self) -> SessionData {
         self.config.get_session()
     }
@@ -60,6 +64,64 @@ impl Network {
             .get_bytes(url, false, None, Duration::from_secs(15))
             .await?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    pub async fn post_form(
+        &self,
+        url: Url,
+        form_pairs: &[(&str, &str)],
+        referer: Option<&Url>,
+    ) -> Result<String, String> {
+        if !site_url(&url) {
+            return Err("不支持的站点请求地址。".into());
+        }
+        let session = self.session();
+        if !session.is_logged_in() {
+            return Err("云端收藏需要先登录 E-Hentai 账号，请前往「账号与设置」登录。".into());
+        }
+        let is_private = url.host_str() == Some(PRIVATE);
+        if is_private && !session.has_valid_igneous() {
+            return Err("里站需要有效的 igneous 通行证。".into());
+        }
+        let origin = if is_private {
+            "https://exhentai.org"
+        } else {
+            "https://e-hentai.org"
+        };
+        let encoded: String = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(form_pairs.iter().copied())
+            .finish();
+
+        let mut req = self
+            .client()
+            .post(url.clone())
+            .timeout(Duration::from_secs(15))
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(
+                header::ACCEPT,
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            )
+            .header(header::COOKIE, session.cookie_header_for(is_private, is_private))
+            .body(encoded);
+
+        if let Some(ref_url) = referer.filter(|s| site_url(s)) {
+            req = req.header(header::REFERER, ref_url.as_str());
+        }
+
+        let resp = req.send().await.map_err(|e| {
+            if e.is_timeout() {
+                "云端收藏提交超时，请重试。".to_string()
+            } else {
+                format!("云端收藏提交失败：{e}")
+            }
+        })?;
+        if !resp.status().is_success() {
+            return Err(format!("站点返回 HTTP {}，云端收藏保存失败。", resp.status().as_u16()));
+        }
+        resp.text()
+            .await
+            .map_err(|e| format!("读取站点响应失败：{e}"))
     }
 
     pub async fn picture(
@@ -186,15 +248,12 @@ impl Network {
 
         let mut extracted_igneous = String::new();
         for hv in resp.headers().get_all(header::SET_COOKIE) {
-            if let Ok(s) = hv.to_str() {
-                if let Some(pair) = s.split(';').next() {
-                    if let Some((k, v)) = pair.split_once('=') {
-                        if k.trim().eq_ignore_ascii_case("igneous") {
+            if let Ok(s) = hv.to_str()
+                && let Some(pair) = s.split(';').next()
+                    && let Some((k, v)) = pair.split_once('=')
+                        && k.trim().eq_ignore_ascii_case("igneous") {
                             extracted_igneous = v.trim().to_string();
                         }
-                    }
-                }
-            }
         }
 
         let body = resp.text().await.unwrap_or_default();

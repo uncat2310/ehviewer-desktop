@@ -111,6 +111,8 @@ pub struct AppSettings {
     pub mem_cache_mb: usize,
     /// Catalog & detail metadata cache TTL in minutes (1..=120)
     pub meta_cache_minutes: u64,
+    /// Automatically check GitHub releases on startup
+    pub auto_check_updates: bool,
 }
 
 impl Default for AppSettings {
@@ -126,6 +128,7 @@ impl Default for AppSettings {
             cache_limit_mb: 1024,
             mem_cache_mb: 96,
             meta_cache_minutes: 15,
+            auto_check_updates: true,
         }
     }
 }

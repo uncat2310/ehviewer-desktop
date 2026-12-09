@@ -7,6 +7,7 @@ mod export;
 mod gallery;
 mod library;
 mod net;
+mod updater;
 #[cfg(test)]
 mod tests;
 
@@ -15,10 +16,12 @@ use cache::{CacheStats, ImageCacheEngine};
 use config::{AppSettings, ConfigStore, SessionSummary};
 use export::ExportResult;
 use gallery::{
-    Catalog, Detail, Gallery, PRIVATE, PUBLIC, gallery_url, parse_gallery_id_token, site_url,
+    Catalog, CloudFavOptions, CloudFavUpdateResult, Detail, Gallery, PRIVATE, PUBLIC,
+    gallery_url, parse_gallery_id_token, site_url,
 };
 use library::{DownloadItem, DownloadManager, Entry, Library};
 use net::{ExProbeResult, Network};
+use updater::UpdateInfo;
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Emitter, Manager, State, Theme, WindowEvent};
 use url::Url;
@@ -45,7 +48,7 @@ mod win_chrome {
 
     pub fn apply(window: &tauri::WebviewWindow, dark: bool, reader_active: bool) {
         let Ok(hwnd) = window.hwnd() else { return };
-        let raw_hwnd = hwnd.0 as *mut c_void;
+        let raw_hwnd = hwnd.0;
         let effective_dark = dark || reader_active;
         let dark_flag: u32 = if effective_dark { 1 } else { 0 };
         let corner_pref: u32 = DWMWCP_ROUND;
@@ -146,6 +149,7 @@ fn build_feed_base_url(
     feed: Option<&str>,
     query: &str,
     cats: Option<u32>,
+    favcat: Option<u8>,
 ) -> Url {
     let path = match feed.unwrap_or("front") {
         "popular" => "/popular",
@@ -154,11 +158,14 @@ fn build_feed_base_url(
         _ => "/",
     };
     let mut u = Url::parse(&format!("https://{host}{path}")).expect("static url");
-    if let Some(mask) = cats.filter(|&m| m > 0) {
-        if path == "/" || path == "/watched" {
+    if path == "/favorites.php" {
+        if let Some(slot) = favcat.filter(|&s| s <= 9) {
+            u.query_pairs_mut().append_pair("favcat", &slot.to_string());
+        }
+    } else if let Some(mask) = cats.filter(|&m| m > 0)
+        && (path == "/" || path == "/watched") {
             u.query_pairs_mut().append_pair("f_cats", &mask.to_string());
         }
-    }
     if !query.trim().is_empty() {
         u.query_pairs_mut().append_pair("f_search", query.trim());
     }
@@ -211,12 +218,14 @@ struct CatalogJumpResult {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn catalog(
     state: State<'_, AppState>,
     site: String,
     feed: Option<String>,
     query: String,
     cats: Option<u32>,
+    favcat: Option<u8>,
     cursor: Option<String>,
     force_refresh: Option<bool>,
 ) -> Result<Catalog, String> {
@@ -234,7 +243,7 @@ async fn catalog(
         parsed.set_fragment(None);
         parsed
     } else {
-        build_feed_base_url(host, feed.as_deref(), &query, cats)
+        build_feed_base_url(host, feed.as_deref(), &query, cats, favcat)
     };
 
     fetch_catalog_url(&state, base, force_refresh.unwrap_or(false), true).await
@@ -248,6 +257,7 @@ async fn catalog_jump(
     feed: Option<String>,
     query: String,
     cats: Option<u32>,
+    favcat: Option<u8>,
     start_cursor: Option<String>,
     start_page: usize,
     target_page: usize,
@@ -260,7 +270,7 @@ async fn catalog_jump(
         _ => return Err("未知的站点。".into()),
     };
     let target = target_page.max(1);
-    let base_first = build_feed_base_url(host, feed.as_deref(), &query, cats);
+    let base_first = build_feed_base_url(host, feed.as_deref(), &query, cats, favcat);
 
     if target == 1 {
         let cat = fetch_catalog_url(&state, base_first.clone(), false, true).await?;
@@ -272,10 +282,10 @@ async fn catalog_jump(
         });
     }
 
-    if let (Some(tp), Some(last_str)) = (total_pages, last_url.filter(|s| !s.is_empty())) {
-        if target >= tp {
-            if let Ok(mut parsed) = Url::parse(&last_str) {
-                if site_url(&parsed) && parsed.host_str() == Some(host) {
+    if let (Some(tp), Some(last_str)) = (total_pages, last_url.filter(|s| !s.is_empty()))
+        && target >= tp
+            && let Ok(mut parsed) = Url::parse(&last_str)
+                && site_url(&parsed) && parsed.host_str() == Some(host) {
                     parsed.set_fragment(None);
                     let cat = fetch_catalog_url(&state, parsed.clone(), false, true).await?;
                     return Ok(CatalogJumpResult {
@@ -285,9 +295,6 @@ async fn catalog_jump(
                         catalog: cat,
                     });
                 }
-            }
-        }
-    }
 
     let start_pg = start_page.max(1);
     let diff = target.abs_diff(start_pg);
@@ -577,6 +584,140 @@ fn logout(state: State<'_, AppState>) -> Result<SessionSummary, String> {
 #[tauri::command]
 fn get_settings(state: State<'_, AppState>) -> AppSettings {
     state.config.get_settings()
+}
+
+#[tauri::command]
+async fn check_update(state: State<'_, AppState>) -> Result<UpdateInfo, String> {
+    updater::check_latest_release(&state.network).await
+}
+
+#[tauri::command]
+async fn cloud_favorite_options(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<CloudFavOptions, String> {
+    if !state.config.get_session().is_logged_in() {
+        return Err("云端收藏需要先登录 E-Hentai 账号，请前往「账号与设置」登录。".into());
+    }
+    let canonical = checked_gallery(&url)?;
+    let (gid, token) = parse_gallery_id_token(&canonical).ok_or("无效的画廊地址。")?;
+    let host = canonical.host_str().unwrap_or(PUBLIC);
+    let popup_url = Url::parse(&format!(
+        "https://{host}/gallerypopups.php?gid={gid}&t={token}&act=addfav"
+    ))
+    .map_err(|_| "无效的云端收藏请求地址。")?;
+    let html = state.network.html(popup_url).await?;
+    gallery::parse_fav_popup(&html)
+}
+
+#[tauri::command]
+async fn cloud_favorite_update(
+    state: State<'_, AppState>,
+    url: String,
+    favcat: Option<u8>,
+    note: Option<String>,
+    slot_name: Option<String>,
+) -> Result<CloudFavUpdateResult, String> {
+    if !state.config.get_session().is_logged_in() {
+        return Err("云端收藏需要先登录 E-Hentai 账号，请前往「账号与设置」登录。".into());
+    }
+    let canonical = checked_gallery(&url)?;
+    let (gid, token) = parse_gallery_id_token(&canonical).ok_or("无效的画廊地址。")?;
+    let host = canonical.host_str().unwrap_or(PUBLIC);
+    let popup_url = Url::parse(&format!(
+        "https://{host}/gallerypopups.php?gid={gid}&t={token}&act=addfav"
+    ))
+    .map_err(|_| "无效的云端收藏请求地址。")?;
+
+    let clean_note: String = note
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(200)
+        .collect();
+
+    let resp_html = if let Some(slot) = favcat {
+        let clamped = slot.min(9);
+        let slot_str = clamped.to_string();
+        state
+            .network
+            .post_form(
+                popup_url.clone(),
+                &[
+                    ("favcat", slot_str.as_str()),
+                    ("favnote", clean_note.as_str()),
+                    ("apply", "Add to Favorites"),
+                    ("update", "1"),
+                ],
+                Some(&popup_url),
+            )
+            .await?
+    } else {
+        state
+            .network
+            .post_form(
+                popup_url.clone(),
+                &[
+                    ("favcat", "favdel"),
+                    ("favnote", ""),
+                    ("apply", "Apply Changes"),
+                    ("update", "1"),
+                ],
+                Some(&popup_url),
+            )
+            .await?
+    };
+
+    let lower = resp_html.to_ascii_lowercase();
+    if resp_html.trim().is_empty()
+        || lower.contains("requires you to log on")
+        || lower.contains("must be logged in")
+    {
+        return Err("登录态已失效，请重新登录 E-Hentai 账号。".into());
+    }
+    if lower.contains("invalid gallery") || lower.contains("not found") {
+        return Err("目标画廊不存在或已删除，无法更新云端收藏。".into());
+    }
+
+    state
+        .cache
+        .invalidate_cloud_favorite_caches(canonical.as_str());
+
+    let (next_slot, next_name) = match favcat {
+        Some(s) => {
+            let clamped = s.min(9);
+            let label = slot_name
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| format!("Favorites {clamped}"));
+            (Some(clamped), label)
+        }
+        None => (None, String::new()),
+    };
+
+    Ok(CloudFavUpdateResult {
+        cloud_fav_slot: next_slot,
+        cloud_fav_name: next_name,
+    })
+}
+
+#[tauri::command]
+async fn install_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    download_url: String,
+    version: String,
+    expected_size: u64,
+) -> Result<(), String> {
+    updater::download_and_install(
+        app,
+        state.network.clone(),
+        state.data_dir.clone(),
+        download_url,
+        version,
+        expected_size,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -899,10 +1040,12 @@ fn main() {
                 DownloadManager::open(&data_dir).map_err(std::io::Error::other)?,
             );
 
-            // Background cache pruning on startup
+            // Background cache pruning & stale updater cleanup on startup
             let cache_for_prune = cache.clone();
+            let data_for_cleanup = data_dir.clone();
             tauri::async_runtime::spawn(async move {
                 cache_for_prune.prune_disk_cache_if_needed();
+                updater::cleanup_stale_updates(&data_for_cleanup);
             });
 
             let initial_theme = config.get_settings().theme;
@@ -942,13 +1085,12 @@ fn main() {
                 let fallback_theme = initial_theme.clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-                    if let Some(w) = fallback_handle.get_webview_window("main") {
-                        if !w.is_visible().unwrap_or(true) {
+                    if let Some(w) = fallback_handle.get_webview_window("main")
+                        && !w.is_visible().unwrap_or(true) {
                             apply_window_theme(&fallback_handle, &fallback_theme, false);
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
-                    }
                 });
             }
             Ok(())
@@ -969,6 +1111,10 @@ fn main() {
             import_cookies,
             logout,
             get_settings,
+            check_update,
+            install_update,
+            cloud_favorite_options,
+            cloud_favorite_update,
             apply_theme_now,
             save_settings,
             sync_reader_chrome,

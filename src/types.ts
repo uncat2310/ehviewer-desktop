@@ -13,6 +13,31 @@ export interface Gallery {
   tags: string[];
 }
 
+export interface CloudFavFolder {
+  slot: number;
+  name: string;
+  count: number;
+  color: string;
+}
+
+export interface CloudFavSlot {
+  slot: number;
+  name: string;
+  color: string;
+}
+
+export interface CloudFavOptions {
+  slots: CloudFavSlot[];
+  current_slot: number | null;
+  default_slot: number;
+  note: string;
+}
+
+export interface CloudFavUpdateResult {
+  cloud_fav_slot: number | null;
+  cloud_fav_name: string;
+}
+
 export interface Catalog {
   galleries: Gallery[];
   first: string | null;
@@ -22,6 +47,7 @@ export interface Catalog {
   total_hint: string;
   total_results: number | null;
   current_url: string;
+  fav_folders: CloudFavFolder[];
 }
 
 export interface CatalogJumpResult {
@@ -60,6 +86,8 @@ export interface Detail {
   previews: Record<string, PreviewItem>;
   current_overview_page: number;
   total_overview_pages: number;
+  cloud_fav_slot: number | null;
+  cloud_fav_name: string;
 }
 
 export interface Entry {
@@ -115,6 +143,27 @@ export interface AppSettings {
   cache_limit_mb: number;
   mem_cache_mb: number;
   meta_cache_minutes: number;
+  auto_check_updates: boolean;
+}
+
+export interface UpdateInfo {
+  current_version: string;
+  latest_version: string;
+  has_update: boolean;
+  asset_name: string;
+  download_url: string;
+  asset_size: number;
+  release_url: string;
+  release_notes: string;
+  published_at: string;
+}
+
+export interface UpdateProgressEvent {
+  stage: 'downloading' | 'verifying' | 'installing' | 'error' | string;
+  downloaded: number;
+  total: number;
+  percent: number;
+  message: string;
 }
 
 export interface CacheStats {

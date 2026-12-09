@@ -306,13 +306,12 @@ impl DownloadManager {
                     Ok(Ok(0)) => {}
                     Ok(Ok(_page)) => {
                         completed += 1;
-                        let should_flush = completed % 5 == 0 || completed >= total;
+                        let should_flush = completed.is_multiple_of(5) || completed >= total;
                         manager.set_status(&app, gid, "downloading", completed, "", should_flush);
-                        if failed_err.is_empty() {
-                            if let Some(next_page) = queue.pop_front() {
+                        if failed_err.is_empty()
+                            && let Some(next_page) = queue.pop_front() {
                                 spawn_next(&mut join_set, next_page);
                             }
-                        }
                     }
                     Ok(Err((page, e))) => {
                         if failed_err.is_empty() {
@@ -329,11 +328,10 @@ impl DownloadManager {
                 }
             }
 
-            if let Ok(mut flags) = manager.cancel_flags.lock() {
-                if flags.get(&gid).is_some_and(|f| Arc::ptr_eq(f, &cancel_flag)) {
+            if let Ok(mut flags) = manager.cancel_flags.lock()
+                && flags.get(&gid).is_some_and(|f| Arc::ptr_eq(f, &cancel_flag)) {
                     flags.remove(&gid);
                 }
-            }
 
             if cancel_flag.load(Ordering::SeqCst) {
                 manager.set_status(&app, gid, "paused", completed, "", true);
@@ -348,11 +346,10 @@ impl DownloadManager {
     }
 
     pub fn pause(&self, app: &AppHandle, gid: u64) -> Result<(), String> {
-        if let Ok(flags) = self.cancel_flags.lock() {
-            if let Some(flag) = flags.get(&gid) {
+        if let Ok(flags) = self.cancel_flags.lock()
+            && let Some(flag) = flags.get(&gid) {
                 flag.store(true, Ordering::SeqCst);
             }
-        }
         let completed = self
             .items
             .lock()
@@ -364,11 +361,10 @@ impl DownloadManager {
     }
 
     pub fn delete(&self, app: &AppHandle, gid: u64) -> Result<(), String> {
-        if let Ok(mut flags) = self.cancel_flags.lock() {
-            if let Some(flag) = flags.remove(&gid) {
+        if let Ok(mut flags) = self.cancel_flags.lock()
+            && let Some(flag) = flags.remove(&gid) {
                 flag.store(true, Ordering::SeqCst);
             }
-        }
         {
             let mut items = self.items.lock().map_err(|_| "下载列表锁异常")?;
             items.remove(&gid);

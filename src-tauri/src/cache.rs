@@ -122,21 +122,19 @@ impl<T: Clone> Default for TtlMap<T> {
 impl<T: Clone> TtlMap<T> {
     fn get(&mut self, key: &str, ttl: Duration) -> Option<T> {
         let now = Instant::now();
-        if let Some((ts, val)) = self.map.get(key) {
-            if now.duration_since(*ts) <= ttl {
+        if let Some((ts, val)) = self.map.get(key)
+            && now.duration_since(*ts) <= ttl {
                 return Some(val.clone());
             }
-        }
         self.map.remove(key);
         None
     }
 
     fn insert(&mut self, key: String, val: T) {
-        if self.map.contains_key(&key) {
-            if let Some(pos) = self.order.iter().position(|k| k == &key) {
+        if self.map.contains_key(&key)
+            && let Some(pos) = self.order.iter().position(|k| k == &key) {
                 self.order.remove(pos);
             }
-        }
         while self.order.len() >= MAX_META_ENTRIES {
             if let Some(old) = self.order.pop_front() {
                 self.map.remove(&old);
@@ -382,6 +380,48 @@ impl ImageCacheEngine {
         }
     }
 
+    /// Selectively invalidates favorites.php catalog entries and a specific gallery's detail cache
+    /// so cloud favorite edits reflect immediately without flushing unrelated feed caches.
+    pub fn invalidate_cloud_favorite_caches(&self, gallery_url: &str) {
+        if let Ok(mut c) = self.catalog_cache.lock() {
+            let fav_keys: Vec<String> = c
+                .map
+                .keys()
+                .filter(|k| k.contains("favorites.php"))
+                .cloned()
+                .collect();
+            for k in &fav_keys {
+                c.map.remove(k);
+                let _ = fs::remove_file(self.meta_disk_path("c", k));
+            }
+            c.order.retain(|k| !k.contains("favorites.php"));
+        }
+        // Also clear default favorites.php disk files in case they were only on disk
+        for base in [
+            "https://e-hentai.org/favorites.php",
+            "https://exhentai.org/favorites.php",
+        ] {
+            let _ = fs::remove_file(self.meta_disk_path("c", base));
+            for slot in 0u8..=9 {
+                let _ = fs::remove_file(self.meta_disk_path("c", &format!("{base}?favcat={slot}")));
+            }
+        }
+        if let Ok(mut d) = self.detail_cache.lock() {
+            let detail_keys: Vec<String> = d
+                .map
+                .keys()
+                .filter(|k| k.starts_with(gallery_url))
+                .cloned()
+                .collect();
+            for k in &detail_keys {
+                d.map.remove(k);
+                let _ = fs::remove_file(self.meta_disk_path("d", k));
+            }
+            d.order.retain(|k| !k.starts_with(gallery_url));
+        }
+        let _ = fs::remove_file(self.meta_disk_path("d", &format!("{gallery_url}#p=0")));
+    }
+
     /// Registers parsed gallery detail previews & metadata into the runtime cache
     pub async fn seed_detail(&self, detail: &Detail) {
         let Ok(url) = Url::parse(&detail.gallery.url) else {
@@ -402,11 +442,10 @@ impl ImageCacheEngine {
     }
 
     fn get_or_create_runtime(&self, gid: u64) -> Arc<tokio::sync::RwLock<GalleryRuntime>> {
-        if let Ok(read) = self.runtimes.read() {
-            if let Some(existing) = read.get(&gid) {
+        if let Ok(read) = self.runtimes.read()
+            && let Some(existing) = read.get(&gid) {
                 return existing.clone();
             }
-        }
         let mut write = self.runtimes.write().expect("runtimes rwlock");
         if let Some(existing) = write.get(&gid) {
             return existing.clone();
@@ -498,13 +537,11 @@ impl ImageCacheEngine {
         let prefix = format!("p:{gid}:");
         if let Ok(mem) = self.page_mem.lock() {
             for k in mem.map.keys() {
-                if let Some(rest) = k.strip_prefix(&prefix) {
-                    if let Ok(p) = rest.parse::<usize>() {
-                        if p >= 1 && p <= cap {
+                if let Some(rest) = k.strip_prefix(&prefix)
+                    && let Ok(p) = rest.parse::<usize>()
+                        && p >= 1 && p <= cap {
                             found.insert(p);
                         }
-                    }
-                }
             }
         }
 
@@ -515,15 +552,12 @@ impl ImageCacheEngine {
         ] {
             if let Ok(entries) = fs::read_dir(dir) {
                 for entry in entries.flatten() {
-                    if let Some(name) = entry.file_name().to_str() {
-                        if let Some(stem) = name.strip_suffix(".bin") {
-                            if let Ok(p) = stem.parse::<usize>() {
-                                if p >= 1 && p <= cap {
+                    if let Some(name) = entry.file_name().to_str()
+                        && let Some(stem) = name.strip_suffix(".bin")
+                            && let Ok(p) = stem.parse::<usize>()
+                                && p >= 1 && p <= cap {
                                     found.insert(p);
                                 }
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -567,11 +601,10 @@ impl ImageCacheEngine {
         let parsed = Url::parse(thumb_url).map_err(|_| "无效的缩略图地址")?;
         let mkey = Self::mem_thumb_key(thumb_url);
 
-        if let Ok(mut mem) = self.thumb_mem.lock() {
-            if let Some(hit) = mem.get(&mkey) {
+        if let Ok(mut mem) = self.thumb_mem.lock()
+            && let Some(hit) = mem.get(&mkey) {
                 return Ok(hit);
             }
-        }
 
         let bin_path = self.disk_thumb_path(thumb_url);
         if let Some(hit) = Self::read_disk_image_async(bin_path.clone()).await {
@@ -647,11 +680,10 @@ impl ImageCacheEngine {
 
         if !force_reload {
             // 1. Check hot memory LRU cache first (0.05ms, zero disk syscall!)
-            if let Ok(mut mem) = self.page_mem.lock() {
-                if let Some(hit) = mem.get(&mkey) {
+            if let Ok(mut mem) = self.page_mem.lock()
+                && let Some(hit) = mem.get(&mkey) {
                     return Ok(hit);
                 }
-            }
 
             // 2. Check permanent offline downloads (offloaded from async thread)
             let dl_bin = self.download_page_path(gid, page);
@@ -768,31 +800,27 @@ impl ImageCacheEngine {
         };
 
         // Step 1: Fast path via showpage JSON API whenever showkey is known
-        if info.is_none() && !use_nl_immediately {
-            if let Some(sk) = cached_showkey {
+        if info.is_none() && !use_nl_immediately
+            && let Some(sk) = cached_showkey {
                 let prev_url = prev_ptoken.map(|pt| make_page_url(base, gid, page - 1, &pt));
                 if let Ok(json_text) = self
                     .network
                     .showpage_api(is_private, gid, page, &ptoken, &sk, prev_url.as_ref())
                     .await
-                {
-                    if let Ok(parsed) = parse_showpage_api(base, &json_text) {
+                    && let Ok(parsed) = parse_showpage_api(base, &json_text) {
                         info = Some(parsed);
                     }
-                }
             }
-        }
 
         // Step 2: HTML fallback (showkey expired or forced H@H nl reload)
         let info = match info {
             Some(v) => v,
             None => {
                 let mut fetch_url = page_url.clone();
-                if use_nl_immediately {
-                    if let Some(nl) = cached_nl.as_deref() {
+                if use_nl_immediately
+                    && let Some(nl) = cached_nl.as_deref() {
                         fetch_url.query_pairs_mut().append_pair("nl", nl);
                     }
-                }
                 let html = self.network.html(fetch_url).await?;
                 let parsed = parse_image_page(&page_url, &html)?;
                 {

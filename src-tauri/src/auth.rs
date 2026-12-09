@@ -38,19 +38,17 @@ pub struct SyncServerState {
 
 impl SyncServerState {
     fn replace_shutdown(&self, tx: oneshot::Sender<()>) {
-        if let Ok(mut guard) = self.shutdown.lock() {
-            if let Some(prev) = guard.replace(tx) {
+        if let Ok(mut guard) = self.shutdown.lock()
+            && let Some(prev) = guard.replace(tx) {
                 let _ = prev.send(());
             }
-        }
     }
 
     pub fn stop(&self) {
-        if let Ok(mut guard) = self.shutdown.lock() {
-            if let Some(prev) = guard.take() {
+        if let Ok(mut guard) = self.shutdown.lock()
+            && let Some(prev) = guard.take() {
                 let _ = prev.send(());
             }
-        }
     }
 }
 
@@ -114,26 +112,23 @@ pub(crate) async fn read_full_http_request(
         }
         buf.extend_from_slice(&chunk[..n]);
 
-        if header_end.is_none() {
-            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+        if header_end.is_none()
+            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
                 let end = pos + 4;
                 header_end = Some(end);
                 let header_str = String::from_utf8_lossy(&buf[..pos]);
                 for line in header_str.lines().skip(1) {
-                    if let Some((k, v)) = line.split_once(':') {
-                        if k.trim().eq_ignore_ascii_case("content-length") {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length") {
                             content_length = v.trim().parse().unwrap_or(0);
                         }
-                    }
                 }
             }
-        }
 
-        if let Some(end) = header_end {
-            if buf.len() >= end + content_length {
+        if let Some(end) = header_end
+            && buf.len() >= end + content_length {
                 break;
             }
-        }
     }
 
     let Some(end) = header_end else {

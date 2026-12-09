@@ -27,6 +27,51 @@ pub struct Gallery {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CloudFavFolder {
+    pub slot: u8,
+    pub name: String,
+    pub count: usize,
+    pub color: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CloudFavSlot {
+    pub slot: u8,
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CloudFavOptions {
+    pub slots: Vec<CloudFavSlot>,
+    pub current_slot: Option<u8>,
+    pub default_slot: u8,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CloudFavUpdateResult {
+    pub cloud_fav_slot: Option<u8>,
+    pub cloud_fav_name: String,
+}
+
+pub fn fav_slot_color(slot: u8) -> &'static str {
+    match slot {
+        0 => "#8c8c94",
+        1 => "#e05252",
+        2 => "#e68a35",
+        3 => "#d4b42a",
+        4 => "#45a858",
+        5 => "#78b83a",
+        6 => "#399ed9",
+        7 => "#4a7be0",
+        8 => "#8f5ce6",
+        9 => "#c45cc4",
+        _ => "#8c8c94",
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Catalog {
     pub galleries: Vec<Gallery>,
@@ -37,21 +82,7 @@ pub struct Catalog {
     pub total_hint: String,
     pub total_results: Option<u64>,
     pub current_url: String,
-}
-
-impl Default for Catalog {
-    fn default() -> Self {
-        Self {
-            galleries: Vec::new(),
-            first: None,
-            previous: None,
-            next: None,
-            last: None,
-            total_hint: String::new(),
-            total_results: None,
-            current_url: String::new(),
-        }
-    }
+    pub fav_folders: Vec<CloudFavFolder>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -86,6 +117,10 @@ pub struct Detail {
     pub previews: BTreeMap<usize, PreviewItem>,
     pub current_overview_page: usize,
     pub total_overview_pages: usize,
+    #[serde(default)]
+    pub cloud_fav_slot: Option<u8>,
+    #[serde(default)]
+    pub cloud_fav_name: String,
 }
 
 #[derive(Clone, Debug)]
@@ -406,11 +441,10 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
             if full.is_empty() {
                 continue;
             }
-            if let Some(lang) = full.strip_prefix("language:") {
-                if lang != "translated" && lang != "rewrite" && language.is_empty() {
+            if let Some(lang) = full.strip_prefix("language:")
+                && lang != "translated" && lang != "rewrite" && language.is_empty() {
                     language = lang.to_string();
                 }
-            }
             if tags.len() < 12 {
                 tags.push(full);
             }
@@ -477,6 +511,11 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
 
     let total_hint = text(root, ".searchtext");
     let total_results = parse_total_results(&total_hint);
+    let fav_folders = if base.path().contains("favorites.php") {
+        parse_fav_folders(root)
+    } else {
+        Vec::new()
+    };
 
     Ok(Catalog {
         galleries,
@@ -487,6 +526,193 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
         total_hint,
         total_results,
         current_url: base.as_str().to_string(),
+        fav_folders,
+    })
+}
+
+fn parse_fav_folders(root: ElementRef) -> Vec<CloudFavFolder> {
+    static RE_CAT: OnceLock<Regex> = OnceLock::new();
+    let re = RE_CAT.get_or_init(|| Regex::new(r"favcat=(\d+)").expect("regex"));
+    let mut folders = BTreeMap::new();
+
+    for fp in root.select(&select(".fp")) {
+        let Some(onclick) = fp.attr("onclick") else {
+            continue;
+        };
+        let Some(slot) = re
+            .captures(onclick)
+            .and_then(|c| c.get(1))
+            .and_then(|m| m.as_str().parse::<u8>().ok())
+            .filter(|&s| s <= 9)
+        else {
+            continue;
+        };
+
+        let mut count = 0usize;
+        let mut name = String::new();
+        for div in fp.select(&select("div")) {
+            if div.children().any(|n| n.value().is_element()) {
+                continue;
+            }
+            let t = clean_text(div);
+            if t.is_empty() {
+                continue;
+            }
+            if count == 0 && t.chars().all(|c| c.is_ascii_digit() || c == ',')
+                && let Ok(n) = t.replace(',', "").parse::<usize>() {
+                    count = n;
+                    continue;
+                }
+            name = t;
+        }
+        if name.is_empty() {
+            name = format!("Favorites {slot}");
+        }
+        folders.insert(
+            slot,
+            CloudFavFolder {
+                slot,
+                name,
+                count,
+                color: fav_slot_color(slot).to_string(),
+            },
+        );
+    }
+
+    folders.into_values().collect()
+}
+
+fn parse_fav_slot_from_style(style: &str) -> Option<u8> {
+    static RE_POS: OnceLock<Regex> = OnceLock::new();
+    let re = RE_POS.get_or_init(|| {
+        Regex::new(r"background-position\s*:\s*(-?\d+)(?:px)?\s+(-?\d+)(?:px)?").expect("regex")
+    });
+    let y: i32 = re
+        .captures(style)?
+        .get(2)?
+        .as_str()
+        .parse()
+        .ok()?;
+    if y > 0 {
+        return None;
+    }
+    let idx = ((-y).saturating_sub(2)) / 19;
+    (0..=9).contains(&idx).then_some(idx as u8)
+}
+
+pub fn parse_fav_popup(source: &str) -> Result<CloudFavOptions, String> {
+    if source.trim().is_empty() {
+        return Err("站点返回了空页面，请检查登录状态或代理。".into());
+    }
+    let document = Html::parse_document(source);
+    let root = document.root_element();
+    let lower = clean_text(root).to_ascii_lowercase();
+    if lower.contains("requires you to log on") || lower.contains("must be logged in") {
+        return Err("云端收藏需要先登录 E-Hentai 账号。".into());
+    }
+
+    let mut label_by_id: BTreeMap<String, String> = BTreeMap::new();
+    for lbl in root.select(&select("label[for]")) {
+        if let Some(for_id) = lbl.attr("for") {
+            let txt = clean_text(lbl);
+            if !txt.is_empty() {
+                label_by_id.insert(for_id.to_string(), txt);
+            }
+        }
+    }
+
+    let mut slots_map: BTreeMap<u8, CloudFavSlot> = BTreeMap::new();
+    let mut checked_slot: Option<u8> = None;
+    let mut has_favdel = false;
+
+    for input in root.select(&select("input[name='favcat']")) {
+        let Some(val) = input.attr("value") else {
+            continue;
+        };
+        if val.eq_ignore_ascii_case("favdel") {
+            has_favdel = true;
+            continue;
+        }
+        let Ok(slot) = val.parse::<u8>() else {
+            continue;
+        };
+        if slot > 9 {
+            continue;
+        }
+        if input.attr("checked").is_some() {
+            checked_slot = Some(slot);
+        }
+
+        let mut name = input
+            .attr("id")
+            .and_then(|id| label_by_id.get(id))
+            .cloned()
+            .unwrap_or_default();
+
+        if name.is_empty() {
+            // Fallback: inspect enclosing row div (two levels up from <div class="lc"><input/></div>)
+            if let Some(row) = input
+                .parent()
+                .and_then(ElementRef::wrap)
+                .and_then(|p| p.parent())
+                .and_then(ElementRef::wrap)
+            {
+                let row_txt = clean_text(row);
+                if !row_txt.is_empty() {
+                    name = row_txt;
+                }
+            }
+        }
+        if name.is_empty() {
+            name = format!("Favorites {slot}");
+        }
+
+        slots_map.insert(
+            slot,
+            CloudFavSlot {
+                slot,
+                name,
+                color: fav_slot_color(slot).to_string(),
+            },
+        );
+    }
+
+    if slots_map.is_empty() {
+        return Err(page_error(
+            root,
+            "无法读取云端收藏夹列表，请确认已登录 E-Hentai 账号。",
+        ));
+    }
+
+    // Ensure all 10 slots exist in order 0..=9
+    let slots: Vec<CloudFavSlot> = (0u8..=9)
+        .map(|s| {
+            slots_map.remove(&s).unwrap_or_else(|| CloudFavSlot {
+                slot: s,
+                name: format!("Favorites {s}"),
+                color: fav_slot_color(s).to_string(),
+            })
+        })
+        .collect();
+
+    let apply_val = root
+        .select(&select("input[name='apply']"))
+        .next()
+        .and_then(|el| el.attr("value"))
+        .unwrap_or_default();
+    let is_favorited = has_favdel || apply_val.eq_ignore_ascii_case("apply changes");
+
+    let note = root
+        .select(&select("textarea[name='favnote']"))
+        .next()
+        .map(|el| el.text().collect::<String>())
+        .unwrap_or_default();
+
+    Ok(CloudFavOptions {
+        slots,
+        current_slot: if is_favorited { checked_slot } else { None },
+        default_slot: checked_slot.unwrap_or(0),
+        note,
     })
 }
 
@@ -500,7 +726,9 @@ fn parse_total_results(hint: &str) -> Option<u64> {
         .and_then(|m| m.as_str().replace(',', "").parse::<u64>().ok())
 }
 
-fn parse_sprite_style(base: &Url, style: &str) -> (Option<String>, Option<i32>, Option<i32>, Option<u32>, Option<u32>) {
+type SpriteStyle = (Option<String>, Option<i32>, Option<i32>, Option<u32>, Option<u32>);
+
+fn parse_sprite_style(base: &Url, style: &str) -> SpriteStyle {
     static RE_POS: OnceLock<Regex> = OnceLock::new();
     static RE_W: OnceLock<Regex> = OnceLock::new();
     static RE_H: OnceLock<Regex> = OnceLock::new();
@@ -560,9 +788,9 @@ pub fn parse_previews(root: ElementRef, base: &Url) -> BTreeMap<usize, PreviewIt
             }
         } else if let Some(img) = a.select(&select("img")).next() {
             thumb_url = image_element(base, img);
-        } else if let Some(parent) = a.parent().and_then(ElementRef::wrap) {
-            if let Some(style) = parent.attr("style") {
-                if style.contains("url(") {
+        } else if let Some(parent) = a.parent().and_then(ElementRef::wrap)
+            && let Some(style) = parent.attr("style")
+                && style.contains("url(") {
                     let (u, x, y, w, h) = parse_sprite_style(base, style);
                     thumb_url = u;
                     sprite_x = x;
@@ -570,8 +798,6 @@ pub fn parse_previews(root: ElementRef, base: &Url) -> BTreeMap<usize, PreviewIt
                     width = w;
                     height = h;
                 }
-            }
-        }
 
         map.insert(
             page,
@@ -701,6 +927,20 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
     let uploader = text(root, "#gdn");
     let category = text(root, "#gdc .cn, #gdc .cs, #gdc");
 
+    let raw_fav_link = text(root, "#favoritelink");
+    let (cloud_fav_slot, cloud_fav_name) =
+        if !raw_fav_link.is_empty() && !raw_fav_link.eq_ignore_ascii_case("add to favorites") {
+            let slot = root
+                .select(&select("#fav[style]"))
+                .next()
+                .and_then(|el| el.attr("style"))
+                .and_then(parse_fav_slot_from_style)
+                .or(Some(0));
+            (slot, raw_fav_link)
+        } else {
+            (None, String::new())
+        };
+
     Ok(Detail {
         gallery: Gallery {
             url: base.clone().into(),
@@ -726,6 +966,8 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
         previews,
         current_overview_page: overview_page,
         total_overview_pages,
+        cloud_fav_slot,
+        cloud_fav_name,
     })
 }
 

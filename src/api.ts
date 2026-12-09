@@ -5,6 +5,8 @@ import type {
   CacheStats,
   Catalog,
   CatalogJumpResult,
+  CloudFavOptions,
+  CloudFavUpdateResult,
   Detail,
   DownloadItem,
   Entry,
@@ -12,6 +14,7 @@ import type {
   Gallery,
   SessionSummary,
   Site,
+  UpdateInfo,
 } from './types';
 
 // On Windows WebView2, Tauri 2 serves custom protocols via http://<scheme>.localhost/<path>
@@ -47,6 +50,7 @@ export const api = {
     feed?: string;
     query: string;
     cats?: number;
+    favcat?: number | null;
     cursor?: string | null;
     forceRefresh?: boolean;
   }) => invoke<Catalog>('catalog', args),
@@ -56,12 +60,23 @@ export const api = {
     feed?: string;
     query: string;
     cats?: number;
+    favcat?: number | null;
     startCursor?: string | null;
     startPage: number;
     targetPage: number;
     totalPages?: number | null;
     lastUrl?: string | null;
   }) => invoke<CatalogJumpResult>('catalog_jump', args),
+
+  cloudFavoriteOptions: (url: string) =>
+    invoke<CloudFavOptions>('cloud_favorite_options', { url }),
+
+  cloudFavoriteUpdate: (args: {
+    url: string;
+    favcat: number | null;
+    note?: string;
+    slotName?: string;
+  }) => invoke<CloudFavUpdateResult>('cloud_favorite_update', args),
 
   detail: (url: string, overviewPage = 0, forceRefresh = false) =>
     invoke<Detail>('detail', { url, overviewPage, forceRefresh }),
@@ -99,6 +114,14 @@ export const api = {
   logout: () => invoke<SessionSummary>('logout'),
 
   getSettings: () => invoke<AppSettings>('get_settings'),
+
+  checkUpdate: () => invoke<UpdateInfo>('check_update'),
+
+  installUpdate: (args: {
+    downloadUrl: string;
+    version: string;
+    expectedSize: number;
+  }) => invoke<void>('install_update', args),
 
   applyThemeNow: (theme: AppSettings['theme']) =>
     invoke<'light' | 'dark'>('apply_theme_now', { theme }),

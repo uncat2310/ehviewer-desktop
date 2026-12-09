@@ -266,6 +266,160 @@ async fn loopback_http_reader_handles_get_query_sync() {
     assert!(cookie.contains("ipb_pass_hash=fedcba9876543210fedcba9876543210"));
 }
 
+#[test]
+fn updater_semver_comparison_works() {
+    use crate::updater::{is_newer_version, parse_semver};
+
+    assert_eq!(parse_semver("v1.7.0"), Some((1, 7, 0, false)));
+    assert_eq!(parse_semver("1.6.2-beta.1"), Some((1, 6, 2, true)));
+    assert_eq!(parse_semver(""), None);
+
+    assert!(is_newer_version("1.6.0", "v1.7.0"));
+    assert!(is_newer_version("1.6.0", "2.0.0"));
+    assert!(is_newer_version("1.7.0-beta.1", "1.7.0"));
+    assert!(!is_newer_version("1.7.0", "1.7.0"));
+    assert!(!is_newer_version("1.7.0", "1.6.9"));
+    assert!(!is_newer_version("1.7.0", "1.7.0-rc.1"));
+}
+
+#[test]
+fn updater_url_allowlist_blocks_untrusted_hosts() {
+    use crate::updater::is_allowed_update_url;
+
+    assert!(is_allowed_update_url(
+        &Url::parse("https://api.github.com/repos/uncat2310/ehviewer-desktop/releases/latest").unwrap()
+    ));
+    assert!(is_allowed_update_url(
+        &Url::parse("https://github.com/uncat2310/ehviewer-desktop/releases/download/v1.7.0/app.exe").unwrap()
+    ));
+    assert!(is_allowed_update_url(
+        &Url::parse("https://objects.githubusercontent.com/github-production-release-asset/123").unwrap()
+    ));
+    assert!(is_allowed_update_url(
+        &Url::parse("https://release-assets.githubusercontent.com/abc.exe").unwrap()
+    ));
+
+    assert!(!is_allowed_update_url(
+        &Url::parse("http://github.com/uncat2310/ehviewer-desktop/releases/download/v1.7.0/app.exe").unwrap()
+    ));
+    assert!(!is_allowed_update_url(
+        &Url::parse("https://evilgithub.com/app.exe").unwrap()
+    ));
+    assert!(!is_allowed_update_url(
+        &Url::parse("https://evilgithubusercontent.com/app.exe").unwrap()
+    ));
+    assert!(!is_allowed_update_url(
+        &Url::parse("https://github.com:8443/app.exe").unwrap()
+    ));
+    assert!(!is_allowed_update_url(
+        &Url::parse("https://127.0.0.1/app.exe").unwrap()
+    ));
+}
+
+#[test]
+fn updater_selects_portable_release_asset_only() {
+    use crate::updater::{GhAsset, select_release_asset};
+
+    let assets = vec![
+        GhAsset {
+            name: "EhViewer-Desktop_1.7.0_x64-setup.exe".into(),
+            browser_download_url: "https://github.com/uncat2310/ehviewer-desktop/releases/download/v1.7.0/EhViewer-Desktop_1.7.0_x64-setup.exe".into(),
+            size: 12_000_000,
+        },
+        GhAsset {
+            name: "EhViewer-Desktop_1.7.0_x64_portable.exe".into(),
+            browser_download_url: "https://github.com/uncat2310/ehviewer-desktop/releases/download/v1.7.0/EhViewer-Desktop_1.7.0_x64_portable.exe".into(),
+            size: 11_000_000,
+        },
+        GhAsset {
+            name: "malicious_portable.exe".into(),
+            browser_download_url: "https://evil.example.com/malicious_portable.exe".into(),
+            size: 5_000_000,
+        },
+    ];
+
+    let picked = select_release_asset(&assets).unwrap();
+    assert_eq!(picked.name, "EhViewer-Desktop_1.7.0_x64_portable.exe");
+}
+
+#[test]
+fn parses_cloud_favorite_status_folders_and_popup() {
+    use crate::gallery::parse_fav_popup;
+
+    // 1. Detail page with cloud favorite in slot 2 (-40px)
+    let detail_base = Url::parse("https://e-hentai.org/g/1001/abcdef1234/").unwrap();
+    let detail_html = r##"<html><body>
+        <h1 id="gn">Cloud Fav Test</h1>
+        <div id="gdf">
+          <div id="fav" class="i" style="background-position:0px -40px;margin-left:16px"></div>
+          <div><a id="favoritelink" href="#">精选画师</a></div>
+        </div>
+        <div id="gdd"><table><tr><td>Length:</td><td>12 pages</td></tr></table></div>
+    </body></html>"##;
+    let detail = parse_detail(&detail_base, detail_html, 0).unwrap();
+    assert_eq!(detail.cloud_fav_slot, Some(2));
+    assert_eq!(detail.cloud_fav_name, "精选画师");
+
+    // 2. Favorites catalog page with .fp folders
+    let fav_base = Url::parse("https://e-hentai.org/favorites.php").unwrap();
+    let fav_html = r#"<html><body>
+        <div class="nosel">
+          <div class="fp" onclick="document.location='https://e-hentai.org/favorites.php?favcat=0'">
+            <div style="float:right">14</div>
+            <div class="i" style="background-position:0px -2px"></div>
+            <div>默认收藏</div>
+          </div>
+          <div class="fp" onclick="document.location='https://e-hentai.org/favorites.php?favcat=2'">
+            <div style="float:right">5</div>
+            <div class="i" style="background-position:0px -40px"></div>
+            <div>精选画师</div>
+          </div>
+          <div class="fp fps" onclick="document.location='https://e-hentai.org/favorites.php'">
+            <div>Show All Favorites</div>
+          </div>
+        </div>
+        <div class="itg"></div>
+        <div class="searchtext"><p>No unfiltered results in this page range. You do not have any favorites.</p></div>
+    </body></html>"#;
+    let cat = parse_catalog(&fav_base, fav_html).unwrap();
+    assert_eq!(cat.fav_folders.len(), 2);
+    assert_eq!(cat.fav_folders[0].slot, 0);
+    assert_eq!(cat.fav_folders[0].name, "默认收藏");
+    assert_eq!(cat.fav_folders[0].count, 14);
+    assert_eq!(cat.fav_folders[1].slot, 2);
+    assert_eq!(cat.fav_folders[1].name, "精选画师");
+    assert_eq!(cat.fav_folders[1].count, 5);
+
+    // 3. Popup HTML (favorited in slot 2 with note)
+    let popup_html = r#"<html><body><form id="galpop" method="post">
+        <div class="nosel">
+          <div><div class="lc"><input id="fav0" type="radio" name="favcat" value="0" /></div><div class="br"><label for="fav0">默认收藏</label></div></div>
+          <div><div class="lc"><input id="fav2" type="radio" name="favcat" value="2" checked="checked" /></div><div class="br"><label for="fav2">精选画师</label></div></div>
+          <div><div class="lc"><input id="favdel" type="radio" name="favcat" value="favdel" /></div></div>
+        </div>
+        <textarea name="favnote">画风极佳</textarea>
+        <input type="submit" name="apply" value="Apply Changes" />
+    </form></body></html>"#;
+    let opts = parse_fav_popup(popup_html).unwrap();
+    assert_eq!(opts.slots.len(), 10);
+    assert_eq!(opts.current_slot, Some(2));
+    assert_eq!(opts.slots[0].name, "默认收藏");
+    assert_eq!(opts.slots[2].name, "精选画师");
+    assert_eq!(opts.note, "画风极佳");
+
+    // 4. Popup HTML (NOT yet favorited: fav0 checked as default, no favdel)
+    let popup_new = r#"<html><body><form id="galpop" method="post">
+        <div class="nosel">
+          <div><div class="lc"><input id="fav0" type="radio" name="favcat" value="0" checked="checked" /></div><div class="br"><label for="fav0">Favorites 0</label></div></div>
+        </div>
+        <textarea name="favnote"></textarea>
+        <input type="submit" name="apply" value="Add to Favorites" />
+    </form></body></html>"#;
+    let opts_new = parse_fav_popup(popup_new).unwrap();
+    assert_eq!(opts_new.current_slot, None);
+    assert_eq!(opts_new.default_slot, 0);
+}
+
 #[tokio::test]
 #[ignore]
 async fn live_smoke_pagination_and_detail() {

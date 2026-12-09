@@ -8,6 +8,8 @@ import {
   type BrowserSyncInfo,
   type CacheStats,
   type Catalog,
+  type CloudFavOptions,
+  type CloudFavSlot,
   type Detail,
   type DownloadItem,
   type Entry,
@@ -16,9 +18,30 @@ import {
   type Section,
   type SessionSummary,
   type Site,
+  type UpdateInfo,
+  type UpdateProgressEvent,
   type View,
 } from './types';
 import './style.css';
+
+const APP_VERSION = '1.7.0';
+const FAV_SLOT_COLORS = [
+  '#8c8c94',
+  '#e05252',
+  '#e68a35',
+  '#d4b42a',
+  '#45a858',
+  '#78b83a',
+  '#399ed9',
+  '#4a7be0',
+  '#8f5ce6',
+  '#c45cc4',
+] as const;
+
+function favSlotColor(slot: number | null): string {
+  if (slot === null || slot < 0 || slot >= FAV_SLOT_COLORS.length) return '#8c8c94';
+  return FAV_SLOT_COLORS[slot];
+}
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
 
@@ -41,6 +64,7 @@ const ICONS: Record<string, string> = {
   flame: '<path d="M12 2.5c.6 4-3 6-3 9.7a5 5 0 0 0 10 0c0-3.1-1.9-5.3-3.1-6.8-.2 1.7-1.4 2.9-2.5 3.1.2-1.9-.1-4.3-1.4-6Z"/>',
   eye: '<path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/>',
   bookmark: '<path d="M6.5 4.5h11v15.5l-5.5-3.8-5.5 3.8V4.5Z"/>',
+  cloud: '<path d="M7.5 18.5h9.2a4.3 4.3 0 0 0 .8-8.5A5.8 5.8 0 0 0 6.3 8.5 3.9 3.9 0 0 0 7.5 18.5Z"/>',
   download: '<path d="M12 3.5v11.5m0 0-3.8-3.8M12 15l3.8-3.8M4.5 16.5v2a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v4.8l3 1.8"/>',
   user: '<circle cx="12" cy="8.5" r="3.6"/><path d="M5.2 19.5a6.8 6.8 0 0 1 13.6 0"/>',
@@ -123,6 +147,7 @@ interface FeedTabState {
   pageHistory: Map<number, string>;
   query: string;
   excludedMask: number;
+  favcat: number | null;
   scrollTop: number;
 }
 
@@ -150,6 +175,7 @@ let settings: AppSettings = {
   cache_limit_mb: 1024,
   mem_cache_mb: 96,
   meta_cache_minutes: 15,
+  auto_check_updates: true,
 };
 
 let session: SessionSummary = {
@@ -178,6 +204,33 @@ let query = '';
 let cursor: string | null = null;
 let currentPage = 1;
 let pageHistory = new Map<number, string>();
+let cloudFavCat: number | null = null;
+let preferredFavSection: 'cloud_favorites' | 'favorites' = 'favorites';
+let cloudFavSlotsCache: CloudFavSlot[] | null = null;
+
+// Auto-update state
+let updateInfo: UpdateInfo | null = null;
+let updateChecking = false;
+let updateInstalling = false;
+let updateProgress: UpdateProgressEvent | null = null;
+let updateError = '';
+
+// Cloud favorite picker dialog state
+interface CloudFavDialogState {
+  url: string;
+  title: string;
+  loading: boolean;
+  saving: boolean;
+  error: string;
+  options: CloudFavOptions | null;
+  selectedSlot: number;
+  userPickedSlot: boolean;
+  note: string;
+  opener: HTMLElement | null;
+}
+let cloudFavDialog: CloudFavDialogState | null = null;
+let cloudFavSeq = 0;
+
 let catalog: Catalog | null = null;
 let detail: Detail | null = null;
 let detailUrl = '';
@@ -185,6 +238,7 @@ let loading = false;
 let errorText = '';
 let settingsNotice: { kind: 'ok' | 'warn' | 'error'; text: string } | null = null;
 let statusMessage: string | null = null;
+let statusAction: { label: string; onClick: () => void } | null = null;
 let statusTimer: number | null = null;
 let armedDestructive: string | null = null;
 let armedTimer: number | null = null;
@@ -237,15 +291,21 @@ function scheduleStatusDismiss(ms = 4200) {
   }, ms);
 }
 
-function showStatus(text: string) {
+function showStatus(
+  text: string,
+  action: { label: string; onClick: () => void } | null = null,
+  durationMs = 4200,
+) {
   statusMessage = text;
+  statusAction = action;
   renderStatusToast();
-  scheduleStatusDismiss();
+  scheduleStatusDismiss(durationMs);
 }
 
 function dismissStatus() {
   clearStatusTimer();
   statusMessage = null;
+  statusAction = null;
   document.querySelector('.status-toast')?.remove();
 }
 
@@ -275,12 +335,23 @@ function renderStatusToast() {
   el.setAttribute('role', 'status');
   el.setAttribute('aria-live', 'polite');
   el.setAttribute('aria-atomic', 'true');
-  el.innerHTML = `<span>${esc(statusMessage)}</span><button type="button" class="status-toast-close" aria-label="关闭提示">${icon('close', 13)}</button>`;
+  el.innerHTML = `<span>${esc(statusMessage)}</span>${
+    statusAction
+      ? `<button type="button" class="status-toast-action">${esc(statusAction.label)}</button>`
+      : ''
+  }<button type="button" class="status-toast-close" aria-label="关闭提示">${icon('close', 13)}</button>`;
   el.addEventListener('pointerenter', clearStatusTimer);
   el.addEventListener('focusin', clearStatusTimer);
   el.addEventListener('pointerleave', () => scheduleStatusDismiss(2500));
   el.addEventListener('focusout', () => scheduleStatusDismiss(2500));
-  el.querySelector('button')?.addEventListener('click', dismissStatus);
+  if (statusAction) {
+    const fn = statusAction.onClick;
+    el.querySelector('.status-toast-action')?.addEventListener('click', () => {
+      dismissStatus();
+      fn();
+    });
+  }
+  el.querySelector('.status-toast-close')?.addEventListener('click', dismissStatus);
   document.body.appendChild(el);
 }
 
@@ -328,6 +399,7 @@ function saveCurrentTabState() {
           pageHistory: new Map(pageHistory),
           query,
           excludedMask: excludedCatMask(),
+          favcat: section === 'cloud_favorites' ? cloudFavCat : null,
           scrollTop: scrollerTop,
         });
       }
@@ -347,6 +419,7 @@ function persistLiveFeedState() {
     pageHistory: new Map(pageHistory),
     query,
     excludedMask: excludedCatMask(),
+    favcat: section === 'cloud_favorites' ? cloudFavCat : null,
     scrollTop: scrollerTop,
   });
 }
@@ -414,12 +487,20 @@ async function loadCatalog(
       site: settings.site,
       feed: feedParam(section),
       query,
-      cats: excludedCatMask(),
+      cats: section === 'front' || section === 'watched' ? excludedCatMask() : 0,
+      favcat: section === 'cloud_favorites' ? cloudFavCat : null,
       cursor: nextCursor,
       forceRefresh,
     });
     if (seq !== requestSeq) return;
     catalog = data;
+    if (data.fav_folders.length > 0) {
+      cloudFavSlotsCache = data.fav_folders.map((f) => ({
+        slot: f.slot,
+        name: f.name,
+        color: f.color,
+      }));
+    }
     cursor = data.current_url || nextCursor;
     if (cursor) pageHistory.set(currentPage, cursor);
     if (data.first) pageHistory.set(1, data.first);
@@ -482,7 +563,8 @@ async function goToCatalogPage(rawTarget: number) {
       site: settings.site,
       feed: feedParam(section),
       query,
-      cats: excludedCatMask(),
+      cats: section === 'front' || section === 'watched' ? excludedCatMask() : 0,
+      favcat: section === 'cloud_favorites' ? cloudFavCat : null,
       startCursor: cursor ?? catalog.current_url,
       startPage: currentPage,
       targetPage,
@@ -664,6 +746,8 @@ function openOfflineReader(item: DownloadItem, returnTo: 'downloads' | 'list' = 
     previews: {},
     current_overview_page: 0,
     total_overview_pages: 1,
+    cloud_fav_slot: null,
+    cloud_fav_name: '',
   };
   openReader(startPage, returnTo);
 }
@@ -902,7 +986,7 @@ function renderCatalogView(): string {
       `<button type="button" class="filter-active-pill" data-action="clear-search" title="点击清除搜索"><span>搜索：${esc(query)}</span>${icon('close', 11)}</button>`,
     );
   }
-  if (excludedCats.size > 0) {
+  if ((section === 'front' || section === 'watched') && excludedCats.size > 0) {
     pills.push(
       `<button type="button" class="filter-active-pill" data-action="clear-cats" title="点击恢复全部分类"><span>已排除 ${excludedCats.size} 类</span>${icon('close', 11)}</button>`,
     );
@@ -911,8 +995,8 @@ function renderCatalogView(): string {
   const favSwitch =
     section === 'cloud_favorites'
       ? `<div class="segmented" role="tablist" aria-label="收藏来源">
-          <button type="button" role="tab" aria-selected="false" class="seg-btn" data-nav="favorites">本地收藏</button>
-          <button type="button" role="tab" aria-selected="true" class="seg-btn active" data-nav="cloud_favorites">云端收藏</button>
+          <button type="button" role="tab" aria-selected="true" class="seg-btn active" data-fav-tab="cloud_favorites">云端收藏</button>
+          <button type="button" role="tab" aria-selected="false" class="seg-btn" data-fav-tab="favorites">本地收藏</button>
         </div>`
       : '';
 
@@ -927,31 +1011,55 @@ function renderCatalogView(): string {
       </div>`
     : '';
 
+  if (section === 'cloud_favorites' && !session.logged_in) {
+    return `${stripHtml}<div class="empty-state">
+      <h2>登录后查看云端收藏</h2>
+      <p>同步 E-Hentai 账号后，即可在这里按分类浏览、搜索并管理云端收藏夹。</p>
+      <button type="button" class="btn prominent" data-action="open-settings">前往账号与设置</button>
+    </div>`;
+  }
+
+  const folderBarHtml =
+    section === 'cloud_favorites' && catalog && catalog.fav_folders.length > 0
+      ? `<div class="fav-folder-bar" role="tablist" aria-label="云端收藏分类">
+          <button type="button" role="tab" aria-selected="${cloudFavCat === null}" class="fav-folder-pill${cloudFavCat === null ? ' active' : ''}" data-fav-folder="all"><span>全部</span></button>
+          ${catalog.fav_folders
+            .map(
+              (f) => `<button type="button" role="tab" aria-selected="${cloudFavCat === f.slot}" class="fav-folder-pill${cloudFavCat === f.slot ? ' active' : ''}" data-fav-folder="${f.slot}">
+                <span class="card-cat-dot" style="background:${esc(f.color)}"></span>
+                <span>${esc(f.name)}</span>
+                <span class="fav-folder-count">${f.count}</span>
+              </button>`,
+            )
+            .join('')}
+        </div>`
+      : '';
+
   if (loading) {
     const skeletons = Array.from(
       { length: 15 },
       () => `<div class="gallery-card" aria-hidden="true"><div class="skel skel-plate"></div><div class="skel skel-line"></div><div class="skel skel-line-sm"></div></div>`,
     ).join('');
-    return `${stripHtml}<div class="gallery-grid" role="status" aria-label="正在加载画廊">${skeletons}</div>`;
+    return `${stripHtml}${folderBarHtml}<div class="gallery-grid" role="status" aria-label="正在加载画廊">${skeletons}</div>`;
   }
   if (errorText) {
-    return `${stripHtml}<div class="empty-state">
+    return `${stripHtml}${folderBarHtml}<div class="empty-state">
       <h2>无法加载画廊</h2>
       <p>${esc(errorText)}</p>
       <div class="actions">
         <button type="button" class="btn prominent" data-action="refresh-catalog">重试</button>
-        ${settings.site === 'private' ? `<button type="button" class="btn" data-action="open-settings">打开账号设置</button>` : ''}
+        ${settings.site === 'private' || section === 'cloud_favorites' ? `<button type="button" class="btn" data-action="open-settings">打开账号设置</button>` : ''}
       </div>
     </div>`;
   }
   if (!catalog || catalog.galleries.length === 0) {
-    return `${stripHtml}<div class="empty-state">
-      <h2>没有找到匹配的画廊</h2>
-      <p>更换关键词、恢复已排除的分类，或直接粘贴画廊网址。</p>
+    return `${stripHtml}${folderBarHtml}<div class="empty-state">
+      <h2>${section === 'cloud_favorites' ? '当前分类暂无云端收藏' : '没有找到匹配的画廊'}</h2>
+      <p>${section === 'cloud_favorites' ? '在任意画廊详情页或右键菜单点击「云端收藏」即可同步到这里。' : '更换关键词、恢复已排除的分类，或直接粘贴画廊网址。'}</p>
     </div>`;
   }
 
-  return `${stripHtml}${renderCards(catalog.galleries)}${renderPagination()}`;
+  return `${stripHtml}${folderBarHtml}${renderCards(catalog.galleries)}${renderPagination()}`;
 }
 
 function renderDetailView(): string {
@@ -1032,7 +1140,12 @@ function renderDetailView(): string {
         <div class="actions" style="margin-top:6px">
           ${d.total > 0 ? `<button type="button" class="btn prominent" data-read-page="${resumePage}">${icon('book', 15)}<span>${resumePage > 1 ? `继续阅读 · 第 ${resumePage} 页` : '开始阅读'}</span></button>` : ''}
           ${resumePage > 1 ? `<button type="button" class="btn" data-read-page="1">从第 1 页读</button>` : ''}
-          <button type="button" class="btn" data-action="toggle-favorite">${icon('bookmark', 15)}<span>${entry?.favorite ? '已收藏' : '加入收藏'}</span></button>
+          <button type="button" class="btn${d.cloud_fav_slot !== null ? ' fav-active' : ''}" data-action="open-cloud-fav" title="${d.cloud_fav_slot !== null ? '管理云端收藏分类与备注' : '添加到 E-Hentai 云端收藏'}">${
+            d.cloud_fav_slot !== null
+              ? `<span class="card-cat-dot" style="background:${favSlotColor(d.cloud_fav_slot)}"></span><span>${esc(d.cloud_fav_name || '已云端收藏')}</span>`
+              : `${icon('cloud', 15)}<span>云端收藏</span>`
+          }</button>
+          <button type="button" class="btn${entry?.favorite ? ' fav-active' : ''}" data-action="toggle-favorite" title="仅保存在本机，支持离线查看">${icon('bookmark', 14)}<span>${entry?.favorite ? '已本地收藏' : '本地收藏'}</span></button>
           ${d.total > 0 ? dlButton : ''}
           ${dl && dl.completed > 0 ? `<button type="button" class="btn" data-action="export-zip" data-gid="${g.gid}">${icon('archive', 14)}<span>导出压缩包</span></button>` : ''}
           <button type="button" class="btn plain" data-action="share-detail">${icon('share', 14)}<span>分享</span></button>
@@ -1083,8 +1196,8 @@ function renderLocalCollection(kind: 'favorites' | 'history'): string {
     kind === 'favorites'
       ? `<div class="view-strip">
           <div class="segmented" role="tablist" aria-label="收藏来源">
-            <button type="button" role="tab" aria-selected="true" class="seg-btn active" data-nav="favorites">本地收藏</button>
-            <button type="button" role="tab" aria-selected="false" class="seg-btn" data-nav="cloud_favorites">云端收藏</button>
+            <button type="button" role="tab" aria-selected="false" class="seg-btn" data-fav-tab="cloud_favorites">云端收藏</button>
+            <button type="button" role="tab" aria-selected="true" class="seg-btn active" data-fav-tab="favorites">本地收藏</button>
           </div>
           <span class="view-strip-meta">共 ${list.length} 部</span>
         </div>`
@@ -1362,6 +1475,92 @@ function renderSettingsView(): string {
         <button type="submit" class="btn prominent">保存设置</button>
       </div>
     </form>
+
+    ${(() => {
+      const curVer = updateInfo?.current_version || APP_VERSION;
+      const hasNew = Boolean(updateInfo?.has_update);
+      const statusBadge = updateChecking
+        ? `<span class="status-badge off">检查中…</span>`
+        : hasNew && updateInfo
+          ? `<span class="status-badge accent">新版本 v${esc(updateInfo.latest_version)}</span>`
+          : updateInfo && !updateError
+            ? `<span class="status-badge ok">${icon('check', 12)}<span>已是最新</span></span>`
+            : '';
+
+      const verDesc = updateInstalling
+        ? esc(updateProgress?.message || '正在下载更新包…')
+        : hasNew && updateInfo
+          ? `发现新版 v${esc(updateInfo.latest_version)}${updateInfo.asset_size > 0 ? ` · ${formatBytes(updateInfo.asset_size)}` : ''} · 自动原地替换并重启`
+          : updateInfo && !updateError
+            ? '当前已是 GitHub 最新发布版本'
+            : '绿色单文件版，支持自动检测并一键原地更新';
+
+      const updateActions = updateInstalling
+        ? `<button type="button" class="btn prominent" disabled>正在更新…</button>`
+        : hasNew && updateInfo?.download_url
+          ? `<button type="button" class="btn prominent" data-action="install-update">${icon('download', 14)}<span>立即更新并重启</span></button>
+             <button type="button" class="btn plain" data-open-external="${esc(updateInfo.release_url)}">发布页</button>`
+          : `<button type="button" class="btn" data-action="check-update"${updateChecking ? ' disabled' : ''}>${icon('refresh', 14)}<span>${updateChecking ? '检查中…' : '检查更新'}</span></button>`;
+
+      let updateBand = '';
+      if (updateInstalling) {
+        const pct = updateProgress?.percent ?? 0;
+        const nums =
+          updateProgress && updateProgress.total > 0
+            ? `${formatBytes(updateProgress.downloaded)} / ${formatBytes(updateProgress.total)} (${pct}%)`
+            : `${pct}%`;
+        updateBand = `<div class="sync-band">
+          <div class="update-progress-head">
+            <strong id="update-progress-msg">${esc(updateProgress?.message || '正在准备下载…')}</strong>
+            <span id="update-progress-nums">${esc(nums)}</span>
+          </div>
+          <div class="progress-bar" role="progressbar" aria-label="更新下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
+            <div id="update-progress-fill" class="progress-bar-fill${updateProgress?.stage === 'installing' ? ' done' : ''}" style="width:${pct}%"></div>
+          </div>
+        </div>`;
+      } else if (updateError) {
+        updateBand = `<div class="sync-band">
+          <div class="update-err-row">
+            <span>${esc(updateError)}</span>
+            <button type="button" class="btn" data-action="check-update">重试</button>
+          </div>
+        </div>`;
+      } else if (hasNew && updateInfo?.release_notes) {
+        updateBand = `<div class="sync-band">
+          <div class="row-copy">
+            <span class="row-title">v${esc(updateInfo.latest_version)} 更新内容</span>
+          </div>
+          <pre class="update-notes">${esc(updateInfo.release_notes)}</pre>
+        </div>`;
+      }
+
+      return `<section id="update-section" class="group-section">
+        <div class="group-label">软件更新</div>
+        <div class="inset-card">
+          <div class="inset-row">
+            <div class="row-copy">
+              <span class="row-title">启动时自动检测更新</span>
+              <span class="row-desc">后台静默查询 GitHub 新版本，不影响启动速度</span>
+            </div>
+            <div class="segmented" role="group" aria-label="启动时自动检测更新">
+              <button type="button" class="seg-btn ${settings.auto_check_updates ? 'active' : ''}" aria-pressed="${settings.auto_check_updates}" data-auto-update="true">开启</button>
+              <button type="button" class="seg-btn ${!settings.auto_check_updates ? 'active' : ''}" aria-pressed="${!settings.auto_check_updates}" data-auto-update="false">关闭</button>
+            </div>
+          </div>
+          <div class="inset-row">
+            <div class="row-copy">
+              <span class="row-title-line">
+                <span class="row-title">当前版本 v${esc(curVer)}</span>
+                ${statusBadge}
+              </span>
+              <span class="row-desc">${verDesc}</span>
+            </div>
+            <div class="actions">${updateActions}</div>
+          </div>
+          ${updateBand}
+        </div>
+      </section>`;
+    })()}
   </div></div>
 
   <dialog id="cookie-modal" closedby="any" aria-labelledby="cookie-modal-title">
@@ -1483,6 +1682,333 @@ function syncSidebarDownloadBadge() {
   }
 }
 
+function syncSidebarUpdateDot() {
+  const gear = document.querySelector<HTMLSpanElement>('.account-gear');
+  if (!gear) return;
+  const existing = gear.querySelector('.update-dot');
+  if (updateInfo?.has_update) {
+    if (!existing) {
+      const dot = document.createElement('span');
+      dot.className = 'update-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      gear.appendChild(dot);
+    }
+  } else {
+    existing?.remove();
+  }
+}
+
+function syncAutoUpdateUiInPlace() {
+  document.querySelectorAll<HTMLButtonElement>('[data-auto-update]').forEach((el) => {
+    const active = (el.dataset.autoUpdate === 'true') === settings.auto_check_updates;
+    el.classList.toggle('active', active);
+    el.setAttribute('aria-pressed', String(active));
+  });
+}
+
+function patchUpdateProgressInPlace(ev: UpdateProgressEvent) {
+  const fill = document.querySelector<HTMLDivElement>('#update-progress-fill');
+  const msg = document.querySelector<HTMLElement>('#update-progress-msg');
+  const nums = document.querySelector<HTMLElement>('#update-progress-nums');
+  if (!fill || !msg || !nums) {
+    if (view === 'settings') renderShell(false, false);
+    return;
+  }
+  fill.style.width = `${ev.percent}%`;
+  fill.classList.toggle('done', ev.stage === 'installing');
+  msg.textContent = ev.message;
+  nums.textContent =
+    ev.total > 0
+      ? `${formatBytes(ev.downloaded)} / ${formatBytes(ev.total)} (${ev.percent}%)`
+      : `${ev.percent}%`;
+}
+
+async function runUpdateCheck(silent = false) {
+  if (updateChecking || updateInstalling) return;
+  updateChecking = true;
+  if (!silent) {
+    updateError = '';
+    if (view === 'settings') renderShell(false, false);
+  }
+  try {
+    const info = await api.checkUpdate();
+    updateInfo = info;
+    updateError = '';
+    syncSidebarUpdateDot();
+    if (info.has_update) {
+      if (silent) {
+        showStatus(
+          `发现新版本 v${info.latest_version}`,
+          {
+            label: '前往更新',
+            onClick: () => {
+              openSettingsPage();
+              window.setTimeout(() => {
+                document.querySelector('#update-section')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              }, 80);
+            },
+          },
+          7000,
+        );
+      } else {
+        showStatus(`发现新版本 v${info.latest_version}，点击「立即更新并重启」即可自动完成。`);
+      }
+    } else if (!silent) {
+      showStatus(`当前 v${info.current_version} 已是最新版本。`);
+    }
+  } catch (e) {
+    if (!silent) {
+      updateError = errMsg(e);
+    }
+  } finally {
+    updateChecking = false;
+    if (view === 'settings') renderShell(false, false);
+  }
+}
+
+async function runUpdateInstall() {
+  if (!updateInfo || !updateInfo.has_update || !updateInfo.download_url || updateInstalling) return;
+  updateInstalling = true;
+  updateError = '';
+  updateProgress = {
+    stage: 'downloading',
+    downloaded: 0,
+    total: updateInfo.asset_size,
+    percent: 0,
+    message: '正在连接下载服务器…',
+  };
+  if (view === 'settings') renderShell(false, false);
+  try {
+    await api.installUpdate({
+      downloadUrl: updateInfo.download_url,
+      version: updateInfo.latest_version,
+      expectedSize: updateInfo.asset_size,
+    });
+    showStatus('新版本下载校验完成，即将自动替换并重启…', null, 6000);
+  } catch (e) {
+    updateInstalling = false;
+    updateProgress = null;
+    updateError = errMsg(e);
+    showStatus(updateError);
+    if (view === 'settings') renderShell(false, false);
+  }
+}
+
+function defaultCloudFavSlots(): CloudFavSlot[] {
+  if (cloudFavSlotsCache && cloudFavSlotsCache.length === 10) return cloudFavSlotsCache;
+  return Array.from({ length: 10 }, (_, i) => ({
+    slot: i,
+    name: `Favorites ${i}`,
+    color: favSlotColor(i),
+  }));
+}
+
+function ensureCloudFavDialog(): HTMLDialogElement {
+  let dialog = document.querySelector<HTMLDialogElement>('#cloud-fav-modal');
+  if (!dialog) {
+    dialog = document.createElement('dialog');
+    dialog.id = 'cloud-fav-modal';
+    dialog.setAttribute('closedby', 'any');
+    dialog.setAttribute('aria-labelledby', 'cloud-fav-title');
+    document.body.appendChild(dialog);
+
+    dialog.addEventListener('close', () => {
+      const opener = cloudFavDialog?.opener ?? null;
+      cloudFavDialog = null;
+      if (opener && opener.isConnected) opener.focus({ preventScroll: true });
+    });
+
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      const outside = (e: PointerEvent) => {
+        const r = dialog!.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let pressedOutside = false;
+      dialog.addEventListener('pointerdown', (e) => {
+        pressedOutside = outside(e);
+      });
+      dialog.addEventListener('pointerup', (e) => {
+        if (pressedOutside && outside(e)) dialog!.close();
+      });
+    }
+
+    dialog.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button');
+      if (!btn || !cloudFavDialog || cloudFavDialog.saving) return;
+      if (btn.dataset.favSlotPick !== undefined) {
+        cloudFavDialog.selectedSlot = Number(btn.dataset.favSlotPick);
+        cloudFavDialog.userPickedSlot = true;
+        dialog!.querySelectorAll<HTMLButtonElement>('[data-fav-slot-pick]').forEach((el) => {
+          const on = Number(el.dataset.favSlotPick) === cloudFavDialog!.selectedSlot;
+          el.classList.toggle('selected', on);
+          el.setAttribute('aria-checked', String(on));
+        });
+        return;
+      }
+      if (btn.dataset.favAction === 'close') {
+        dialog!.close();
+        return;
+      }
+      if (btn.dataset.favAction === 'remove') {
+        void submitCloudFavUpdate(true);
+      }
+    });
+
+    dialog.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!cloudFavDialog || cloudFavDialog.saving) return;
+      const input = dialog!.querySelector<HTMLInputElement>('#cloud-fav-note');
+      if (input) cloudFavDialog.note = input.value;
+      void submitCloudFavUpdate(false);
+    });
+  }
+  return dialog;
+}
+
+function renderCloudFavDialogBody() {
+  const dialog = document.querySelector<HTMLDialogElement>('#cloud-fav-modal');
+  if (!dialog || !cloudFavDialog) return;
+  const st = cloudFavDialog;
+  const slots = st.options?.slots ?? defaultCloudFavSlots();
+  const isFavorited = st.options?.current_slot !== null && st.options?.current_slot !== undefined;
+
+  dialog.innerHTML = `<h1 id="cloud-fav-title">云端收藏</h1>
+    <p class="row-desc" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(st.title)}">${esc(st.title)}</p>
+    ${st.error ? `<div class="modal-error" role="alert">${esc(st.error)}</div>` : ''}
+    <form id="cloud-fav-form" style="display:grid;gap:12px">
+      <div class="fav-slot-grid" role="radiogroup" aria-label="选择云端收藏夹">
+        ${slots
+          .map((s) => {
+            const selected = st.selectedSlot === s.slot;
+            return `<button type="button" role="radio" aria-checked="${selected}" class="fav-slot-option${selected ? ' selected' : ''}" data-fav-slot-pick="${s.slot}"${st.saving ? ' disabled' : ''}>
+              <span class="card-cat-dot" style="background:${esc(s.color)}"></span>
+              <span class="fav-slot-name">${esc(s.name)}</span>
+              <span class="fav-slot-idx">${s.slot}</span>
+            </button>`;
+          })
+          .join('')}
+      </div>
+      <div class="modal-field">
+        <label for="cloud-fav-note">备注（可选，最多 200 字）</label>
+        <input id="cloud-fav-note" type="text" maxlength="200" autocomplete="off" placeholder="${st.loading ? '正在读取云端收藏状态…' : '为这部画廊添加云端备注'}" value="${esc(st.note)}"${st.saving ? ' disabled' : ''} />
+      </div>
+      <div class="fav-modal-footer">
+        ${
+          isFavorited
+            ? `<button type="button" class="btn destructive" data-fav-action="remove"${st.saving ? ' disabled' : ''}>移出云端</button>`
+            : '<span></span>'
+        }
+        <div class="fav-modal-footer-right">
+          <button type="button" class="btn" data-fav-action="close"${st.saving ? ' disabled' : ''}>取消</button>
+          <button type="submit" class="btn prominent"${st.saving || st.loading ? ' disabled' : ''}>${
+            st.saving ? '保存中…' : isFavorited ? '更新收藏' : '保存到云端'
+          }</button>
+        </div>
+      </div>
+    </form>`;
+}
+
+async function openCloudFavModal(
+  galleryUrl: string,
+  title: string,
+  opener: HTMLElement | null = null,
+) {
+  if (!session.logged_in) {
+    showStatus('云端收藏需要先登录 E-Hentai 账号', {
+      label: '前往登录',
+      onClick: () => openSettingsPage(),
+    });
+    return;
+  }
+  const seq = ++cloudFavSeq;
+  const preSlot = detail && detail.gallery.url === galleryUrl && detail.cloud_fav_slot !== null
+    ? detail.cloud_fav_slot
+    : 0;
+  cloudFavDialog = {
+    url: galleryUrl,
+    title,
+    loading: true,
+    saving: false,
+    error: '',
+    options: null,
+    selectedSlot: preSlot,
+    userPickedSlot: false,
+    note: '',
+    opener,
+  };
+  const dialog = ensureCloudFavDialog();
+  renderCloudFavDialogBody();
+  if (!dialog.open) dialog.showModal();
+
+  try {
+    const opts = await api.cloudFavoriteOptions(galleryUrl);
+    if (seq !== cloudFavSeq || !cloudFavDialog) return;
+    cloudFavSlotsCache = opts.slots;
+    cloudFavDialog.loading = false;
+    cloudFavDialog.options = opts;
+    if (!cloudFavDialog.userPickedSlot) {
+      cloudFavDialog.selectedSlot = opts.current_slot ?? opts.default_slot;
+    }
+    const existingInput = dialog.querySelector<HTMLInputElement>('#cloud-fav-note');
+    cloudFavDialog.note = existingInput && existingInput.value ? existingInput.value : opts.note;
+    renderCloudFavDialogBody();
+  } catch (e) {
+    if (seq !== cloudFavSeq || !cloudFavDialog) return;
+    cloudFavDialog.loading = false;
+    cloudFavDialog.error = errMsg(e);
+    renderCloudFavDialogBody();
+  }
+}
+
+async function submitCloudFavUpdate(remove: boolean) {
+  if (!cloudFavDialog) return;
+  const st = cloudFavDialog;
+  const targetUrl = st.url;
+  const chosenSlot = remove ? null : st.selectedSlot;
+  const chosenName =
+    chosenSlot !== null
+      ? (st.options?.slots.find((s) => s.slot === chosenSlot)?.name ?? `Favorites ${chosenSlot}`)
+      : '';
+
+  st.saving = true;
+  st.error = '';
+  renderCloudFavDialogBody();
+
+  try {
+    const res = await api.cloudFavoriteUpdate({
+      url: targetUrl,
+      favcat: chosenSlot,
+      note: remove ? '' : st.note,
+      slotName: chosenName,
+    });
+    if (detail && detail.gallery.url === targetUrl) {
+      detail.cloud_fav_slot = res.cloud_fav_slot;
+      detail.cloud_fav_name = res.cloud_fav_name;
+    }
+    // Clear cached cloud_favorites tab states so counts and list stay fresh
+    tabStates.delete(tabKey('public', 'cloud_favorites'));
+    tabStates.delete(tabKey('private', 'cloud_favorites'));
+
+    document.querySelector<HTMLDialogElement>('#cloud-fav-modal')?.close();
+    showStatus(
+      res.cloud_fav_slot !== null
+        ? `已保存到云端收藏「${res.cloud_fav_name}」。`
+        : '已从云端收藏移除。',
+    );
+    if (view === 'cloud_favorites') {
+      void loadCatalog(cursor, true, currentPage);
+    } else if (view === 'detail') {
+      renderShell(false, false);
+    }
+  } catch (e) {
+    if (cloudFavDialog) {
+      cloudFavDialog.saving = false;
+      cloudFavDialog.error = errMsg(e);
+      renderCloudFavDialogBody();
+    }
+  }
+}
+
 function renderShell(restoreScroll = false, animate = false) {
   stopReaderTimers();
   syncWindowTitle();
@@ -1502,11 +2028,12 @@ function renderShell(restoreScroll = false, animate = false) {
 
   const acctName = session.logged_in ? `ID ${session.member_id}` : '登录账号';
   const dotClass = session.has_igneous ? 'unlocked' : session.logged_in ? 'logged' : '';
-  const acctTooltip = session.logged_in
+  const updateHint = updateInfo?.has_update ? ` · 发现新版本 v${updateInfo.latest_version}` : '';
+  const acctTooltip = (session.logged_in
     ? session.has_igneous
       ? `ID ${session.member_id} · 表站与里站均已解锁 · 打开账号与设置`
       : `ID ${session.member_id} · 已登表站 · 点击解锁里站与设置`
-    : '未登录 · 点击登录账号与设置';
+    : '未登录 · 点击登录账号与设置') + updateHint;
 
   const renderNavBtn = (item: { id: Section; label: string; icon: string }) => {
     const count =
@@ -1534,7 +2061,7 @@ function renderShell(restoreScroll = false, animate = false) {
         <span class="account-meta">
           <span class="account-name">${esc(acctName)}</span>
         </span>
-        <span class="account-gear" aria-hidden="true">${icon('gear', 15)}</span>
+        <span class="account-gear" aria-hidden="true">${icon('gear', 15)}${updateInfo?.has_update ? '<span class="update-dot"></span>' : ''}</span>
       </button>
 
       <div class="sidebar-site-wrap">${siteSegmented}</div>
@@ -1551,6 +2078,7 @@ function renderShell(restoreScroll = false, animate = false) {
 
   const tm = themeButtonMeta();
   const isFeed = isFeedSection(view as Section);
+  const canFilterCats = view === 'front' || view === 'watched';
   const exclCount = excludedCats.size;
   const toolbarHtml = `<div class="toolbar-leading" data-tauri-drag-region>
         <button type="button" class="brand-logo-btn" data-action="go-home" aria-label="EhViewer 首页" title="EhViewer Desktop · 返回首页">
@@ -1571,9 +2099,13 @@ function renderShell(restoreScroll = false, animate = false) {
           </label>
         </form>
         ${
+          canFilterCats
+            ? `<button type="button" id="filter-trigger-btn" class="icon-btn${exclCount > 0 ? ' has-badge' : ''}" popovertarget="filter-popover" aria-label="分类筛选" title="分类筛选">${icon('filter', 16)}${exclCount > 0 ? `<span class="icon-badge-dot">${exclCount}</span>` : ''}</button>`
+            : ''
+        }
+        ${
           isFeed
-            ? `<button type="button" id="filter-trigger-btn" class="icon-btn${exclCount > 0 ? ' has-badge' : ''}" popovertarget="filter-popover" aria-label="分类筛选" title="分类筛选">${icon('filter', 16)}${exclCount > 0 ? `<span class="icon-badge-dot">${exclCount}</span>` : ''}</button>
-               <button type="button" class="icon-btn" data-action="refresh-catalog" aria-label="刷新列表" title="刷新当前页">${icon('refresh', 15)}</button>`
+            ? `<button type="button" class="icon-btn" data-action="refresh-catalog" aria-label="刷新列表" title="刷新当前页">${icon('refresh', 15)}</button>`
             : ''
         }
         <button type="button" class="icon-btn" data-action="cycle-theme" aria-label="${esc(tm.label)}" title="${esc(tm.title)}">${icon(tm.iconName, 15)}</button>
@@ -1605,11 +2137,11 @@ function renderShell(restoreScroll = false, animate = false) {
     if (tb && !searchActive) tb.innerHTML = toolbarHtml;
   }
 
-  if (!isFeed) hideFilterPopoverIfOpen();
+  if (!canFilterCats) hideFilterPopoverIfOpen();
 
   const inner = document.querySelector<HTMLDivElement>('#content-inner');
   if (inner) {
-    const viewKey = `${view}:${section}:${detailUrl}:${cursor ?? ''}:${currentPage}`;
+    const viewKey = `${view}:${section}:${detailUrl}:${cursor ?? ''}:${currentPage}:${section === 'cloud_favorites' ? (cloudFavCat ?? 'all') : ''}`;
     const shouldAnimate = animate || viewKey !== lastViewKey;
     lastViewKey = viewKey;
     inner.innerHTML = pageHtml;
@@ -2028,6 +2560,7 @@ function navigateToSection(nextSec: Section) {
       pageHistory = new Map(saved.pageHistory);
       query = saved.query;
       restoreExcludedCatsFromMask(saved.excludedMask);
+      if (nextSec === 'cloud_favorites') cloudFavCat = saved.favcat;
       savedScroll = saved.scrollTop;
       renderShell(true, false);
       return;
@@ -2036,7 +2569,12 @@ function navigateToSection(nextSec: Section) {
     cursor = null;
     currentPage = 1;
     pageHistory = new Map();
+    if (nextSec === 'cloud_favorites') cloudFavCat = null;
     if (nextSec !== 'front') query = '';
+    if (nextSec === 'cloud_favorites' && !session.logged_in) {
+      renderShell(false, false);
+      return;
+    }
     void loadCatalog(null, false, 1);
   } else {
     savedScroll = sectionScrolls.get(nextSec) ?? 0;
@@ -2245,8 +2783,33 @@ app.addEventListener('click', async (event) => {
     showStatus(`正在为第 ${p} 页切换 H@H 节点重新加载…`);
     return;
   }
+  if (button.dataset.favTab) {
+    const chosen = button.dataset.favTab as 'cloud_favorites' | 'favorites';
+    preferredFavSection = chosen;
+    navigateToSection(chosen);
+    return;
+  }
+  if (button.dataset.favFolder !== undefined) {
+    const nextCat = button.dataset.favFolder === 'all' ? null : Number(button.dataset.favFolder);
+    if (nextCat === cloudFavCat && section === 'cloud_favorites') return;
+    cloudFavCat = nextCat;
+    void loadCatalog(null, false, 1);
+    return;
+  }
+  if (button.dataset.autoUpdate !== undefined) {
+    const enabled = button.dataset.autoUpdate === 'true';
+    await persistSettingPatch({ auto_check_updates: enabled });
+    syncAutoUpdateUiInPlace();
+    showStatus(enabled ? '已开启启动时自动检测更新。' : '已关闭启动时自动检测更新。');
+    return;
+  }
   if (button.dataset.nav) {
-    navigateToSection(button.dataset.nav as Section);
+    const targetNav = button.dataset.nav as Section;
+    if (targetNav === 'favorites') {
+      navigateToSection(session.logged_in ? preferredFavSection : 'favorites');
+    } else {
+      navigateToSection(targetNav);
+    }
     return;
   }
   if (button.dataset.site) {
@@ -2273,6 +2836,7 @@ app.addEventListener('click', async (event) => {
         pageHistory = new Map(saved.pageHistory);
         query = saved.query;
         restoreExcludedCatsFromMask(saved.excludedMask);
+        if (section === 'cloud_favorites') cloudFavCat = saved.favcat;
         savedScroll = saved.scrollTop;
         renderShell(true, false);
       } else {
@@ -2364,6 +2928,17 @@ app.addEventListener('click', async (event) => {
     case 'open-settings':
       openSettingsPage();
       break;
+    case 'check-update':
+      void runUpdateCheck(false);
+      break;
+    case 'install-update':
+      void runUpdateInstall();
+      break;
+    case 'open-cloud-fav':
+      if (detail) {
+        void openCloudFavModal(detail.gallery.url, detail.gallery.title, button);
+      }
+      break;
     case 'start-browser-sync':
       button.disabled = true;
       try {
@@ -2421,6 +2996,9 @@ app.addEventListener('click', async (event) => {
     case 'logout':
       session = await api.logout();
       browserSync = null;
+      cloudFavSlotsCache = null;
+      cloudFavCat = null;
+      preferredFavSection = 'favorites';
       tabStates.clear();
       if (settings.site === 'private') await persistSettingPatch({ site: 'public' });
       settingsNotice = { kind: 'ok', text: '已退出登录并清除本地会话。' };
@@ -2718,6 +3296,7 @@ async function bootstrap() {
       ]);
     settings = loadedSettings;
     session = loadedSession;
+    preferredFavSection = session.logged_in ? 'cloud_favorites' : 'favorites';
     cacheStatsData = loadedCache;
     try {
       const win = getCurrentWindow();
@@ -2751,6 +3330,7 @@ async function bootstrap() {
 
   await listen<SessionSummary>('auth-updated', (event) => {
     session = event.payload;
+    if (session.logged_in) preferredFavSection = 'cloud_favorites';
     browserSync = null;
     settingsNotice = {
       kind: session.has_igneous ? 'ok' : 'warn',
@@ -2814,6 +3394,13 @@ async function bootstrap() {
     }
   });
 
+  await listen<UpdateProgressEvent>('update-progress', (event) => {
+    updateProgress = event.payload;
+    if (view === 'settings') {
+      patchUpdateProgressInPlace(event.payload);
+    }
+  });
+
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (ev) => {
     osTheme = ev.matches ? 'dark' : 'light';
     if (settings.theme === 'system') {
@@ -2867,6 +3454,12 @@ async function bootstrap() {
       void api.showMainWindow();
     });
   });
+
+  if (settings.auto_check_updates) {
+    window.setTimeout(() => {
+      void runUpdateCheck(true);
+    }, 3200);
+  }
 }
 
 // ---------- Native Popover Liquid Glass Context Menu ----------
@@ -3088,6 +3681,12 @@ function initContextMenu() {
               openReader(p, 'detail');
             }
           },
+        },
+        {
+          kind: 'cmd',
+          label: '云端收藏 / 管理分类…',
+          iconName: 'cloud',
+          run: () => openCloudFavModal(g.url, g.title, card),
         },
         {
           kind: 'cmd',

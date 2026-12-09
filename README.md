@@ -51,21 +51,21 @@
 ### 核心特性
 
 - **极速图片与缓存引擎**：通过自定义 `ehimg://` 协议直接由 Rust 后端拉流，支持 HTTP/2 18 槽位缩略图并发预热、分池有界内存 LRU 缓存、零多余元数据异步磁盘缓存与 7 秒 H@H (`?nl=`) 自动切线重试；支持列表与详情元数据持久化缓存，并可在设置中自定义 TTL、磁盘与内存上限。
-- **无痛表站 / 里站同步**：支持直接复用系统默认浏览器登录态一键回传（`GET /sync`），并自动探测获取里站通行证（`igneous`）；同时也保留内置 WebView2 登录窗口与手动粘贴 Cookie 兜底方案。
+- **完整云端收藏与本地双轨收藏**：登录后可在画廊详情页或任意卡片右键菜单直接添加到 E-Hentai / ExHentai 云端收藏（支持 0–9 自定义彩色收藏夹、云端备注与移出），并在「我的收藏 → 云端收藏」按分类筛选与搜索；同时保留离线可用的本地收藏。
+- **自动检测更新与一键原地升级**：在「账号与设置」中内置软件更新模块，支持启动时后台静默检测 GitHub 新版本、手动检查更新与一键下载校验原地替换重启，自动继承代理设置。
 - **完整分页跳转与标签进度记忆**：底部提供首页 / 上一页 / 智能页码 / 下一页 / 尾页与输入页码直达（近距精确步进 + 远距单请求范围定位）；在侧栏切换不同频道或表/里站时自动记忆各标签当前页码与滚动位置，切回 0ms 还原不重置。
 - **悬浮毛玻璃筛选与右键菜单**：分类筛选采用原生 Popover + CSS Anchor Positioning 悬浮毛玻璃面板，关闭自动生效、不挤动列表布局；画廊卡片与阅读器均配备定制毛玻璃右键菜单，支持一键分享、另存原图、换源重载与压缩包导出。
 - **多模式沉浸阅读器**：支持 **单页**、**双页 · 日漫（右至左）**、**双页 · 左至右** 与 **条漫长图** 四种模式；顶部 Clear Liquid Glass 胶囊集成无嵌套边框模式切换，底部配备定制进度滑块、点击页码直跳与紧凑预载状态指示。
 - **像素对齐离线下载与归档导出**：6 并发下载器自动断点续传，进度就地无闪烁刷新；支持本地 0ms 秒开离线阅读，并可通过纯 Rust UTF-8 引擎一键导出为 `.zip` / `.cbz` 漫画归档备份。
 - **Windows 11 无边框原生质感**：统一 48px 磨砂顶栏集成醒目品牌 Logo、表/里站居中切换与原生比例窗口控制键，配合 Windows 11 原生圆角与单帧原子三态主题切换，彻底告别启动与切色闪烁。
 
-### 下载安装
+### 下载使用
 
-前往 [Releases 页面](https://github.com/uncat2310/ehviewer-desktop/releases/latest) 下载最新版本（当前为 **`v1.6.0`**）：
+前往 [Releases 页面](https://github.com/uncat2310/ehviewer-desktop/releases/latest) 下载最新版本（当前为 **`v1.7.0`**）：
 
-| 版本 | 文件名 | 说明 |
-| :--- | :--- | :--- |
-| **绿色免安装版（推荐）** | `EhViewer-Desktop_1.6.0_x64_portable.exe` | 单文件双击即用，无需安装；配置与缓存自动保存于 `%LOCALAPPDATA%\org.ehviewer.desktop\` |
-| **标准安装版** | `EhViewer-Desktop_1.6.0_x64-setup.exe` | 标准 Windows NSIS 安装包，自动创建开始菜单与桌面快捷方式 |
+| 文件名 | 说明 |
+| :--- | :--- |
+| `EhViewer-Desktop_1.7.0_x64_portable.exe` | **绿色单文件免安装版** · 下载双击即用，无需安装；支持设置内一键自动更新，配置与缓存自动保存于 `%LOCALAPPDATA%\org.ehviewer.desktop\` |
 
 > 系统要求：Windows 10 / 11 (x64)，内置或已安装 Microsoft Edge WebView2 Runtime（Windows 11 默认自带）。
 
@@ -96,7 +96,7 @@ npm install
 # 启动开发模式（热重载）
 npm run tauri dev
 
-# 构建免安装单文件与安装包
+# 构建绿色单文件程序（输出位于 src-tauri/target/release/ehviewer-desktop.exe）
 npm run tauri build
 
 # 运行 Rust 单元测试
@@ -121,6 +121,8 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 - **High-Speed Image & Metadata Engine**: Custom `ehimg://` protocol served directly from Rust with an 18-slot HTTP/2 thumbnail pre-warmer, split bounded RAM LRU cache, async disk cache, 7-second H@H (`?nl=`) node failover, and configurable persistent catalog/detail metadata caching.
 - **Frictionless Sign-In & ExHentai Sync**: Reuse your default browser session with one-click local sync (`GET /sync`) and automatic ExHentai `igneous` cookie probing, plus built-in WebView2 login and manual cookie import fallbacks.
+- **Full Cloud & Local Favorites**: Add, categorize across all 10 color-coded E-Hentai/ExHentai favorite folders (0–9), attach notes, or remove cloud favorites right from the detail view or any card's context menu, and filter/search by folder in **Favorites → Cloud Favorites** alongside offline-ready Local Favorites.
+- **Auto-Update Check & One-Click In-Place Upgrade**: Quietly checks GitHub Releases on startup (toggleable in **Settings**), streams the verified portable binary over your configured proxy, swaps the executable atomically with rollback safety, and relaunches automatically.
 - **Full Pagination, Page Jump & Per-Tab Memory**: Navigate with First / Prev / numbered page pills / Next / Last and direct page jump (exact cursor stepping for nearby pages, single-request range jump for distant pages), while preserving each tab's exact page and scroll offset across sidebar switches with 0ms instant restore.
 - **Floating Filter Popover & Bespoke Context Menus**: Native Popover + CSS Anchor Positioning category filter with spring motion and auto-apply on dismiss, plus frosted context menus on gallery cards and reader pages for sharing, saving full-res images, H@H reload, and ZIP/CBZ export.
 - **Multi-Mode Immersive Reader**: Switch seamlessly between **Single Page**, **Double Page (Manga RTL)**, **Double Page (LTR)**, and **Webtoon** vertical scroll inside a refined Clear Liquid Glass HUD featuring borderless controls, a custom precision scrubber, clickable inline page jump, and a compact preload indicator.
@@ -129,10 +131,9 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ### Download
 
-Grab the latest release (**`v1.6.0`**) from [GitHub Releases](https://github.com/uncat2310/ehviewer-desktop/releases/latest):
+Grab the latest release (**`v1.7.0`**) from [GitHub Releases](https://github.com/uncat2310/ehviewer-desktop/releases/latest):
 
-- **Portable Single EXE (Recommended)**: `EhViewer-Desktop_1.6.0_x64_portable.exe` — run directly with no installation required (app data is stored under `%LOCALAPPDATA%\org.ehviewer.desktop\`).
-- **Windows Installer**: `EhViewer-Desktop_1.6.0_x64-setup.exe` — standard NSIS installer.
+- **Portable Single EXE**: `EhViewer-Desktop_1.7.0_x64_portable.exe` — zero-install single executable; just double-click to run and update in-place from **Settings** (app data is stored under `%LOCALAPPDATA%\org.ehviewer.desktop\`).
 
 ### Keyboard Shortcuts
 
