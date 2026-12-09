@@ -1,0 +1,321 @@
+use crate::gallery::{
+    detect_image_mime, gallery_url, image_url, parse_catalog, parse_detail, parse_image_page,
+    parse_showpage_api,
+};
+use url::Url;
+
+#[test]
+fn accepts_hath_and_direct_ip_image_urls() {
+    assert!(image_url(
+        &Url::parse("https://abc123.hath.network:12345/h/xyz/keystamp=1/test.jpg").unwrap()
+    ));
+    assert!(image_url(
+        &Url::parse("https://198.51.100.42:8443/h/xyz/test.jpg").unwrap()
+    ));
+    assert!(image_url(
+        &Url::parse("https://ehgt.org/t/ab/cd/12345_l.jpg").unwrap()
+    ));
+    assert!(!image_url(&Url::parse("https://127.0.0.1:8080/a.jpg").unwrap()));
+    assert!(!image_url(&Url::parse("https://evil.example.com/a.jpg").unwrap()));
+}
+
+#[test]
+fn canonicalizes_gallery_url() {
+    let u = Url::parse("https://e-hentai.org/g/123456/abcdef0123/?p=2#top").unwrap();
+    let canon = gallery_url(u).unwrap();
+    assert_eq!(canon.as_str(), "https://e-hentai.org/g/123456/abcdef0123/");
+}
+
+#[test]
+fn parses_showpage_api_and_image_page() {
+    let base = Url::parse("https://e-hentai.org/g/123/abcdef/").unwrap();
+    let html = r#"<html><body>
+        <script>var showkey="abc987xyz";</script>
+        <img id="img" src="https://node1.hath.network:12345/h/test.jpg" style="width:100px" />
+        <a id="loadfail" onclick="return nl('54321-123456')">Click here</a>
+    </body></html>"#;
+    let parsed = parse_image_page(&base, html).unwrap();
+    assert_eq!(parsed.showkey.as_deref(), Some("abc987xyz"));
+    assert_eq!(parsed.skip_hath_key.as_deref(), Some("54321-123456"));
+    assert_eq!(
+        parsed.image_url.as_str(),
+        "https://node1.hath.network:12345/h/test.jpg"
+    );
+
+    let json = r##"{
+        "i3": "<img id=\"img\" src=\"https://203.0.113.9:40000/h/p2.webp\" style=\"height:900px\" />",
+        "i6": "<a href=\"#\" onclick=\"return nl('999-888')\">reload</a>"
+    }"##;
+    let api = parse_showpage_api(&base, json).unwrap();
+    assert_eq!(api.image_url.as_str(), "https://203.0.113.9:40000/h/p2.webp");
+    assert_eq!(api.skip_hath_key.as_deref(), Some("999-888"));
+}
+
+#[test]
+fn parses_catalog_and_detail_with_grouped_tags() {
+    let base = Url::parse("https://e-hentai.org/").unwrap();
+    let html = r#"<html><body>
+        <table class="itg gltc">
+          <tr>
+            <td class="gl1c glcat"><div class="cn">Doujinshi</div></td>
+            <td class="gl2c">
+              <div class="glthumb"><img data-src="https://ehgt.org/t/11/22/cover.jpg" /></div>
+              <div id="posted_1001">2026-12-01 10:00</div>
+              <div class="ir" style="background-position:0px -1px"></div>
+            </td>
+            <td class="gl3c glname">
+              <a href="https://e-hentai.org/g/1001/abcdef1234/"><div class="glink">Sample Title</div></a>
+              <div class="gt" title="language:chinese">chinese</div>
+            </td>
+            <td class="gl4c glhide"><div><a>AuthorA</a></div><div>32 pages</div></td>
+          </tr>
+        </table>
+        <a id="dnext" href="https://e-hentai.org/?next=1001">Next</a>
+    </body></html>"#;
+
+    let cat = parse_catalog(&base, html).unwrap();
+    assert_eq!(cat.galleries.len(), 1);
+    assert_eq!(cat.galleries[0].gid, 1001);
+    assert_eq!(cat.galleries[0].pages, 32);
+    assert_eq!(cat.galleries[0].language, "chinese");
+    assert!(cat.next.is_some());
+
+    let detail_base = Url::parse("https://e-hentai.org/g/1001/abcdef1234/").unwrap();
+    let detail_html = r#"<html><body>
+        <div id="gd1"><div style="background:url(https://ehgt.org/t/11/22/cover.jpg)"></div></div>
+        <h1 id="gn">Sample Title</h1>
+        <h1 id="gj">サンプル</h1>
+        <div id="gdc"><div class="cn">Doujinshi</div></div>
+        <div id="gdn">AuthorA</div>
+        <div id="gdd"><table><tr><td>Length:</td><td>32 pages</td></tr><tr><td>Language:</td><td>Chinese</td></tr></table></div>
+        <div id="taglist"><table><tr><td class="tc">artist:</td><td><a>sensei</a></td></tr></table></div>
+        <div id="gdt">
+            <a href="https://e-hentai.org/s/aa11bb22/1001-1"><div style="width:100px;height:144px;background:transparent url(https://ehgt.org/m/1.jpg) 0px 0px no-repeat"></div></a>
+            <a href="https://e-hentai.org/s/cc33dd44/1001-2"><div style="width:100px;height:144px;background:transparent url(https://ehgt.org/m/1.jpg) -100px 0px no-repeat"></div></a>
+        </div>
+    </body></html>"#;
+
+    let detail = parse_detail(&detail_base, detail_html, 0).unwrap();
+    assert_eq!(detail.total, 32);
+    assert_eq!(detail.tag_groups.len(), 1);
+    assert_eq!(detail.tag_groups[0].label, "作者");
+    assert_eq!(detail.previews.len(), 2);
+    assert_eq!(detail.previews[&2].sprite_x, Some(-100));
+    assert_eq!(detect_image_mime(b"\xff\xd8\xff\xe0"), Some("image/jpeg"));
+}
+
+#[tokio::test]
+async fn loopback_http_reader_handles_split_packet_post_and_text_plain() {
+    use crate::auth::{extract_sync_token_and_cookie, read_full_http_request};
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::{TcpListener, TcpStream};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let client = tokio::spawn(async move {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let body = "tok123456\nipb_member_id=99999; ipb_pass_hash=0123456789abcdef0123456789abcdef; sk=abc";
+        let headers = format!(
+            "POST /sync HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        // Simulate Chromium splitting TCP headers and body across separate packets
+        s.write_all(headers.as_bytes()).await.unwrap();
+        s.flush().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        s.write_all(body.as_bytes()).await.unwrap();
+        s.flush().await.unwrap();
+    });
+
+    let (mut server_stream, _) = listener.accept().await.unwrap();
+    let (method, target, headers, body) = read_full_http_request(&mut server_stream).await.unwrap();
+    client.await.unwrap();
+
+    let (token, cookie) = extract_sync_token_and_cookie(&method, &target, &headers, &body);
+    assert_eq!(token, "tok123456");
+    assert!(cookie.contains("ipb_member_id=99999"));
+    assert!(cookie.contains("ipb_pass_hash=0123456789abcdef0123456789abcdef"));
+}
+
+#[tokio::test]
+async fn loopback_http_reader_handles_get_query_sync() {
+    use crate::auth::{extract_sync_token_and_cookie, read_full_http_request};
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::{TcpListener, TcpStream};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let client = tokio::spawn(async move {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let req = "GET /sync?token=abc999&c=ipb_member_id%3D77777%3B%20ipb_pass_hash%3Dfedcba9876543210fedcba9876543210 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        s.write_all(req.as_bytes()).await.unwrap();
+        s.flush().await.unwrap();
+    });
+
+    let (mut server_stream, _) = listener.accept().await.unwrap();
+    let (method, target, headers, body) = read_full_http_request(&mut server_stream).await.unwrap();
+    client.await.unwrap();
+
+    let (token, cookie) = extract_sync_token_and_cookie(&method, &target, &headers, &body);
+    assert_eq!(token, "abc999");
+    assert!(cookie.contains("ipb_member_id=77777"));
+    assert!(cookie.contains("ipb_pass_hash=fedcba9876543210fedcba9876543210"));
+}
+
+#[tokio::test]
+#[ignore]
+async fn live_smoke_pagination_and_detail() {
+    use crate::config::ConfigStore;
+    use crate::net::Network;
+    use std::sync::Arc;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let config = Arc::new(ConfigStore::open(tmp.path()).unwrap());
+    let network = Arc::new(Network::new(config).unwrap());
+
+    let p1_url = Url::parse("https://e-hentai.org/").unwrap();
+    let p1_html = network.html(p1_url.clone()).await.expect("page 1 fetch");
+    let p1 = parse_catalog(&p1_url, &p1_html).expect("parse page 1");
+    assert!(!p1.galleries.is_empty(), "page 1 empty");
+    let next_url_str = p1.next.clone().expect("page 1 missing next link");
+    println!("LIVE_PAGE1_OK count={} next={}", p1.galleries.len(), next_url_str);
+
+    let p2_url = Url::parse(&next_url_str).unwrap();
+    let p2_html = network.html(p2_url.clone()).await.expect("page 2 fetch");
+    let p2 = parse_catalog(&p2_url, &p2_html).expect("parse page 2");
+    assert!(!p2.galleries.is_empty(), "page 2 empty");
+    assert_ne!(p1.galleries[0].gid, p2.galleries[0].gid, "page 2 did not advance");
+    println!(
+        "LIVE_PAGE2_OK count={} prev_present={} first_p1={} first_p2={}",
+        p2.galleries.len(),
+        p2.previous.is_some(),
+        p1.galleries[0].gid,
+        p2.galleries[0].gid
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn live_benchmark_image_speed() {
+    use crate::cache::ImageCacheEngine;
+    use crate::config::ConfigStore;
+    use crate::net::Network;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let config = Arc::new(ConfigStore::open(tmp.path()).unwrap());
+    let network = Arc::new(Network::new(config.clone()).unwrap());
+    let cache = Arc::new(ImageCacheEngine::new(tmp.path(), network.clone(), config).unwrap());
+
+    let t0 = Instant::now();
+    let p1_url = Url::parse("https://e-hentai.org/").unwrap();
+    let p1_html = network.html(p1_url.clone()).await.expect("catalog");
+    let cat = parse_catalog(&p1_url, &p1_html).expect("parse catalog");
+    println!("BENCH catalog: {:?} ({} galleries)", t0.elapsed(), cat.galleries.len());
+
+    let g = &cat.galleries[0];
+    let t1 = Instant::now();
+    let d_url = Url::parse(&g.url).unwrap();
+    let d_html = network.html(d_url.clone()).await.expect("detail");
+    let detail = parse_detail(&d_url, &d_html, 0).expect("parse detail");
+    cache.seed_detail(&detail).await;
+    println!("BENCH detail: {:?} (total={} previews={})", t1.elapsed(), detail.total, detail.previews.len());
+
+    let t2 = Instant::now();
+    let img1 = cache.get_page(&g.url, 1, false, false).await.expect("page 1");
+    println!("BENCH page1 (cold HTML + H@H): {:?} ({} KB, {})", t2.elapsed(), img1.bytes.len() / 1024, img1.mime);
+
+    let t3 = Instant::now();
+    let img2 = cache.get_page(&g.url, 2, false, false).await.expect("page 2");
+    println!("BENCH page2 (cold showpage API + H@H): {:?} ({} KB, {})", t3.elapsed(), img2.bytes.len() / 1024, img2.mime);
+
+    let t4 = Instant::now();
+    let img2_hit = cache.get_page(&g.url, 2, false, false).await.expect("page 2 cached");
+    println!("BENCH page2 (warm cache hit): {:?} ({} KB)", t4.elapsed(), img2_hit.bytes.len() / 1024);
+}
+
+#[tokio::test]
+#[ignore]
+async fn live_test_get_sync_and_exhentai() {
+    use crate::auth::{
+        extract_sync_token_and_cookie, import_cookies, read_full_http_request, write_http_response,
+    };
+    use crate::config::ConfigStore;
+    use crate::net::Network;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    let local_app_data = std::env::var("LOCALAPPDATA").expect("LOCALAPPDATA");
+    let data_dir = PathBuf::from(local_app_data).join("org.ehviewer.desktop");
+    let config = Arc::new(ConfigStore::open(&data_dir).unwrap());
+    let network = Arc::new(Network::new(config.clone()).unwrap());
+
+    let listener = TcpListener::bind("127.0.0.1:47892").await.unwrap();
+    println!("GET_SYNC_LISTENING_47892");
+
+    let expected_token = "live_get_tok";
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(45);
+
+    let summary = loop {
+        assert!(tokio::time::Instant::now() < deadline, "Timed out waiting for GET sync");
+        let (mut stream, _) = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            listener.accept(),
+        )
+        .await
+        .expect("accept timeout")
+        .unwrap();
+
+        let Ok((method, target, headers, body)) = read_full_http_request(&mut stream).await else {
+            continue;
+        };
+        println!("RECV method={method} target_prefix={}", target.split('?').next().unwrap_or(""));
+        if !target.starts_with("/sync") {
+            let _ = write_http_response(&mut stream, 404, "text/plain", "*", "not found").await;
+            continue;
+        }
+        let (tok, raw_cookie) = extract_sync_token_and_cookie(&method, &target, &headers, &body);
+        assert_eq!(tok, expected_token, "token mismatch");
+        let summary = import_cookies(&config, &network, Some(raw_cookie), None, None, None)
+            .await
+            .expect("import_cookies failed");
+        let html = "<!doctype html><html><body><h1>SYNC_OK</h1></body></html>";
+        write_http_response(&mut stream, 200, "text/html; charset=utf-8", "*", html)
+            .await
+            .unwrap();
+        break summary;
+    };
+
+    println!(
+        "LIVE_SYNC_SUMMARY logged_in={} member_id={} has_igneous={} ex_status={} ex_message={}",
+        summary.logged_in, summary.member_id, summary.has_igneous, summary.ex_status, summary.ex_message
+    );
+    assert!(summary.logged_in, "not logged in");
+
+    // Verify E-Hentai authenticated favorites
+    let fav_url = Url::parse("https://e-hentai.org/favorites.php").unwrap();
+    let fav_html = network.html(fav_url).await.expect("eh favorites");
+    let eh_auth_ok = !fav_html.contains("This page requires you to log on");
+    println!("EH_AUTH_OK={eh_auth_ok} len={}", fav_html.len());
+    assert!(eh_auth_ok);
+
+    // Verify ExHentai if unlocked!
+    if summary.has_igneous {
+        let ex_url = Url::parse("https://exhentai.org/").unwrap();
+        let ex_html = network.html(ex_url.clone()).await.expect("exhentai fetch");
+        let ex_cat = parse_catalog(&ex_url, &ex_html).expect("parse exhentai catalog");
+        println!(
+            "EXHENTAI_CATALOG_OK count={} first_title={} next_present={}",
+            ex_cat.galleries.len(),
+            ex_cat.galleries.first().map(|g| g.title.as_str()).unwrap_or(""),
+            ex_cat.next.is_some()
+        );
+        assert!(!ex_cat.galleries.is_empty());
+    } else {
+        println!("EXHENTAI_NOT_UNLOCKED_YET status={} msg={}", summary.ex_status, summary.ex_message);
+    }
+}

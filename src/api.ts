@@ -1,0 +1,120 @@
+import { invoke } from '@tauri-apps/api/core';
+import type {
+  AppSettings,
+  BrowserSyncInfo,
+  CacheStats,
+  Catalog,
+  Detail,
+  DownloadItem,
+  Entry,
+  ExProbeResult,
+  Gallery,
+  ImageLimits,
+  SessionSummary,
+  Site,
+} from './types';
+
+// On Windows WebView2, Tauri 2 serves custom protocols via http://<scheme>.localhost/<path>
+const EHIMG_BASE = 'http://ehimg.localhost';
+
+export function thumbSrc(url: string, referer?: string): string {
+  const params = new URLSearchParams({ url });
+  if (referer) params.set('ref', referer);
+  return `${EHIMG_BASE}/thumb?${params.toString()}`;
+}
+
+export function pageSrc(
+  galleryUrl: string,
+  index: number,
+  total: number,
+  reloadNonce?: number,
+): string {
+  const params = new URLSearchParams({
+    url: galleryUrl,
+    index: String(index),
+    total: String(total),
+  });
+  if (reloadNonce) {
+    params.set('reload', '1');
+    params.set('t', String(reloadNonce));
+  }
+  return `${EHIMG_BASE}/page?${params.toString()}`;
+}
+
+export const api = {
+  catalog: (args: {
+    site: Site;
+    feed?: string;
+    query: string;
+    cats?: number;
+    cursor?: string | null;
+  }) => invoke<Catalog>('catalog', args),
+
+  detail: (url: string, overviewPage = 0) =>
+    invoke<Detail>('detail', { url, overviewPage }),
+
+  prefetchPages: (url: string, page: number, total: number) =>
+    invoke<void>('prefetch_pages', { url, page, total }),
+
+  cachedPages: (url: string, total: number) =>
+    invoke<number[]>('cached_pages', { url, total }),
+
+  getSession: () => invoke<SessionSummary>('get_session'),
+
+  openExternal: (url: string) => invoke<void>('open_external', { url }),
+
+  startBrowserSync: (openBrowser = true) =>
+    invoke<BrowserSyncInfo>('start_browser_sync', { openBrowser }),
+
+  stopBrowserSync: () => invoke<void>('stop_browser_sync'),
+
+  openLogin: (clearExisting = false) =>
+    invoke<void>('open_login', { clearExisting }),
+
+  refreshIgneous: () =>
+    invoke<[SessionSummary, ExProbeResult]>('refresh_igneous'),
+
+  importCookies: (args: {
+    rawCookie?: string;
+    memberId?: string;
+    passHash?: string;
+    igneous?: string;
+  }) => invoke<SessionSummary>('import_cookies', args),
+
+  logout: () => invoke<SessionSummary>('logout'),
+
+  getImageLimits: () => invoke<ImageLimits | null>('get_image_limits'),
+
+  getSettings: () => invoke<AppSettings>('get_settings'),
+
+  saveSettings: (settings: AppSettings) =>
+    invoke<AppSettings>('save_settings', { settings }),
+
+  syncReaderChrome: (readerActive: boolean) =>
+    invoke<void>('sync_reader_chrome', { readerActive }),
+
+  cacheStats: () => invoke<CacheStats>('cache_stats'),
+
+  clearCache: () => invoke<CacheStats>('clear_cache'),
+
+  libraryList: () => invoke<Entry[]>('library_list'),
+
+  libraryUpdate: (args: {
+    gallery: Gallery;
+    favorite?: boolean | null;
+    page?: number | null;
+    total?: number | null;
+  }) => invoke<Entry>('library_update', args),
+
+  libraryRemoveHistory: (url: string) =>
+    invoke<void>('library_remove_history', { url }),
+
+  downloadList: () => invoke<DownloadItem[]>('download_list'),
+
+  downloadStart: (gallery: Gallery, total: number) =>
+    invoke<DownloadItem>('download_start', { gallery, total }),
+
+  downloadPause: (gid: number) => invoke<void>('download_pause', { gid }),
+
+  downloadDelete: (gid: number) => invoke<void>('download_delete', { gid }),
+};

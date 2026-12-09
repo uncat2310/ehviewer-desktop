@@ -1,0 +1,833 @@
+use regex::Regex;
+use scraper::{ElementRef, Html, Selector};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::OnceLock,
+};
+use url::Url;
+
+pub const PUBLIC: &str = "e-hentai.org";
+pub const PRIVATE: &str = "exhentai.org";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Gallery {
+    pub url: String,
+    pub gid: u64,
+    pub token: String,
+    pub title: String,
+    pub cover: Option<String>,
+    pub category: String,
+    pub posted: String,
+    pub pages: usize,
+    pub rating: f32,
+    pub uploader: String,
+    pub language: String,
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Catalog {
+    pub galleries: Vec<Gallery>,
+    pub next: Option<String>,
+    pub previous: Option<String>,
+    pub total_hint: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct TagGroup {
+    pub namespace: String,
+    pub label: String,
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PreviewItem {
+    pub page: usize,
+    pub page_url: String,
+    pub ptoken: String,
+    pub thumb_url: Option<String>,
+    pub sprite_x: Option<i32>,
+    pub sprite_y: Option<i32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Detail {
+    pub gallery: Gallery,
+    pub original_title: String,
+    pub file_size: String,
+    pub rating_count: String,
+    pub favorited_count: String,
+    pub total: usize,
+    pub page_size: usize,
+    pub tag_groups: Vec<TagGroup>,
+    pub previews: BTreeMap<usize, PreviewItem>,
+    pub current_overview_page: usize,
+    pub total_overview_pages: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct ImagePageInfo {
+    pub image_url: Url,
+    pub showkey: Option<String>,
+    pub skip_hath_key: Option<String>,
+    #[allow(dead_code)]
+    pub origin_image_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ImageLimits {
+    pub current: u32,
+    pub maximum: u32,
+    pub reset_cost: u32,
+    pub raw_summary: String,
+}
+
+fn web_url(url: &Url) -> bool {
+    matches!(url.scheme(), "https" | "http")
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+pub fn site_url(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && matches!(url.host_str(), Some(PUBLIC | PRIVATE))
+}
+
+pub fn api_url(is_private: bool) -> Url {
+    let raw = if is_private {
+        "https://exhentai.org/api.php"
+    } else {
+        "https://api.e-hentai.org/api.php"
+    };
+    Url::parse(raw).expect("static api url")
+}
+
+/// Allows known E-Hentai/ExHentai CDNs, H@H hosts, and raw IPv4/IPv6 H@H nodes.
+pub fn image_url(url: &Url) -> bool {
+    if !web_url(url) {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let lower = host.to_ascii_lowercase();
+    // Allow direct IPv4 or IPv6 H@H nodes (excluding loopback/link-local)
+    if let Ok(ip) = lower.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        return !ip.is_loopback() && !ip.is_unspecified();
+    }
+    let matches_suffix = |suffix: &str| {
+        lower == suffix
+            || lower
+                .strip_suffix(suffix)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    };
+    if matches_suffix("hath.network") {
+        return true;
+    }
+    [PUBLIC, PRIVATE, "ehgt.org"]
+        .into_iter()
+        .any(matches_suffix)
+}
+
+fn parts(url: &Url) -> Vec<&str> {
+    url.path().trim_matches('/').split('/').collect()
+}
+
+fn is_hex_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 32
+        && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn parse_gallery_id_token(url: &Url) -> Option<(u64, String)> {
+    let path = parts(url);
+    match path.as_slice() {
+        ["g", id, key] if is_hex_token(key) => {
+            let gid = id.parse::<u64>().ok().filter(|&n| n > 0)?;
+            Some((gid, (*key).to_string()))
+        }
+        _ => None,
+    }
+}
+
+pub fn gallery_url(mut url: Url) -> Option<Url> {
+    if !site_url(&url) {
+        return None;
+    }
+    let (gid, key) = parse_gallery_id_token(&url)?;
+    url.set_path(&format!("/g/{gid}/{key}/"));
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url)
+}
+
+pub fn parse_page_url(url: &Url, base: &Url) -> Option<(usize, String)> {
+    if !site_url(url) || url.host_str() != base.host_str() {
+        return None;
+    }
+    let (base_gid, _) = parse_gallery_id_token(base)?;
+    let path = parts(url);
+    let ["s", ptoken, id_page] = path.as_slice() else {
+        return None;
+    };
+    if !is_hex_token(ptoken) {
+        return None;
+    }
+    let (id, index) = id_page.split_once('-')?;
+    if id.parse::<u64>().ok() != Some(base_gid) {
+        return None;
+    }
+    let page = index.parse::<usize>().ok().filter(|&n| n > 0)?;
+    Some((page, (*ptoken).to_string()))
+}
+
+pub fn make_page_url(base: &Url, gid: u64, page: usize, ptoken: &str) -> Url {
+    let host = base.host_str().unwrap_or(PUBLIC);
+    Url::parse(&format!("https://{host}/s/{ptoken}/{gid}-{page}")).expect("valid page url")
+}
+
+fn select(css: &str) -> Selector {
+    Selector::parse(css).expect("static selector")
+}
+
+fn clean_text(element: ElementRef) -> String {
+    element
+        .text()
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn text(root: ElementRef, css: &str) -> String {
+    root.select(&select(css))
+        .next()
+        .map(clean_text)
+        .unwrap_or_default()
+}
+
+fn image_link(base: &Url, value: &str) -> Option<String> {
+    let trimmed = value.trim().trim_matches(['"', '\'']);
+    if trimmed.is_empty() || trimmed.starts_with("data:") {
+        return None;
+    }
+    base.join(trimmed).ok().filter(image_url).map(Into::into)
+}
+
+fn image_element(base: &Url, element: ElementRef) -> Option<String> {
+    ["data-src", "src"].iter().find_map(|attr| {
+        element
+            .attr(attr)
+            .filter(|value| !value.is_empty())
+            .and_then(|value| image_link(base, value))
+    })
+}
+
+fn style_image(base: &Url, style: &str) -> Option<String> {
+    let (_, tail) = style.split_once("url(")?;
+    let (value, _) = tail.split_once(')')?;
+    image_link(base, value)
+}
+
+fn parse_rating_from_style(style: &str) -> f32 {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"background-position\s*:\s*(-?\d+)px\s+(-?\d+)px").expect("regex")
+    });
+    let Some(caps) = re.captures(style) else {
+        return 0.0;
+    };
+    let x: i32 = caps.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
+    let y: i32 = caps.get(2).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
+    let mut stars = 5.0 + (x as f32) / 16.0;
+    if y <= -20 {
+        stars -= 0.5;
+    }
+    stars.clamp(0.0, 5.0)
+}
+
+fn parse_pages_text(s: &str) -> usize {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"(\d+)\s*pages?").expect("regex"));
+    re.captures(s)
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().parse().ok())
+        .unwrap_or(0)
+}
+
+pub fn namespace_label(ns: &str) -> &'static str {
+    match ns.to_ascii_lowercase().as_str() {
+        "language" => "语言",
+        "parody" => "原作",
+        "character" => "角色",
+        "group" => "社团",
+        "artist" => "作者",
+        "cosplayer" => "Coser",
+        "male" => "男性",
+        "female" => "女性",
+        "mixed" => "混合",
+        "other" => "其他",
+        "reclass" => "重新分类",
+        "temp" => "临时",
+        _ => "标签",
+    }
+}
+
+pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
+    if source.trim().is_empty() {
+        if base.host_str() == Some(PRIVATE) {
+            return Err(
+                "里站返回了空页面（白屏），通常是 igneous 失效/为 mystery，或当前代理 IP/账号无里站权限。请在「账号与设置」中点击刷新里站通行证。"
+                    .into(),
+            );
+        }
+        return Err("站点返回了空页面，请检查网络连接或代理设置。".into());
+    }
+
+    let document = Html::parse_document(source);
+    let root = document.root_element();
+    let mut seen = HashSet::new();
+    let mut galleries = Vec::new();
+
+    for card in root.select(&select(".itg tr, .itg .gl1t, .itg .gl1e, .itg .gl1m")) {
+        let Some((anchor, url)) = card
+            .select(&select("a[href]"))
+            .filter_map(|a| Some((a, gallery_url(base.join(a.attr("href")?).ok()?)?)))
+            .next()
+        else {
+            continue;
+        };
+        let Some((gid, token)) = parse_gallery_id_token(&url) else {
+            continue;
+        };
+        let mut title = text(card, ".glink");
+        if title.is_empty() {
+            title = clean_text(anchor);
+        }
+        if title.is_empty() || !seen.insert(gid) {
+            continue;
+        }
+        let cover = card
+            .select(&select(".glthumb img, .gl3t img, .gl1e img, img"))
+            .find_map(|el| image_element(base, el));
+
+        let category = text(card, ".cn, .cs");
+        let posted = card
+            .select(&select("[id^='posted_']"))
+            .next()
+            .map(clean_text)
+            .unwrap_or_default();
+
+        let rating = card
+            .select(&select(".ir[style]"))
+            .next()
+            .and_then(|el| el.attr("style"))
+            .map(parse_rating_from_style)
+            .unwrap_or(0.0);
+
+        let pages = card
+            .select(&select(".gl4c div, .gl5t div, .gl3e div, td"))
+            .find_map(|el| {
+                let t = clean_text(el);
+                let n = parse_pages_text(&t);
+                (n > 0).then_some(n)
+            })
+            .unwrap_or(0);
+
+        let uploader = card
+            .select(&select(".gl4c a, .gl3e a[href*='uploader']"))
+            .next()
+            .map(clean_text)
+            .unwrap_or_default();
+
+        let mut tags = Vec::new();
+        let mut language = String::new();
+        for tag_el in card.select(&select(".gt, .gtl")) {
+            let full = tag_el
+                .attr("title")
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| clean_text(tag_el));
+            if full.is_empty() {
+                continue;
+            }
+            if let Some(lang) = full.strip_prefix("language:") {
+                if lang != "translated" && lang != "rewrite" && language.is_empty() {
+                    language = lang.to_string();
+                }
+            }
+            if tags.len() < 12 {
+                tags.push(full);
+            }
+        }
+
+        galleries.push(Gallery {
+            url: url.into(),
+            gid,
+            token,
+            title,
+            cover,
+            category,
+            posted,
+            pages,
+            rating,
+            uploader,
+            language,
+            tags,
+        });
+    }
+
+    let full_text_lower = clean_text(root).to_ascii_lowercase();
+    let empty_ok = root.select(&select(".itg, .ido, .dms, .searchtext")).next().is_some()
+        && (full_text_lower.contains("no hits found")
+            || full_text_lower.contains("no unfiltered results")
+            || full_text_lower.contains("you do not have any favorites"));
+
+    if galleries.is_empty() && !empty_ok {
+        return Err(page_error(
+            root,
+            "找不到画廊列表。站点可能要求登录、IP 受限或页面结构已变化。",
+        ));
+    }
+
+    let cursor = |css: &str| {
+        root.select(&select(css))
+            .filter_map(|a| base.join(a.attr("href")?).ok())
+            .find(|u| site_url(u) && u.host_str() == base.host_str() && u != base)
+            .map(Into::into)
+    };
+
+    let next = cursor("#dnext[href], #unext[href]").or_else(|| {
+        root.select(&select(".ptt td a[href]"))
+            .find(|a| clean_text(*a) == ">")
+            .and_then(|a| base.join(a.attr("href")?).ok())
+            .filter(|u| site_url(u) && u.host_str() == base.host_str() && u != base)
+            .map(Into::into)
+    });
+    let previous = cursor("#dprev[href], #uprev[href]").or_else(|| {
+        root.select(&select(".ptt td a[href]"))
+            .find(|a| clean_text(*a) == "<")
+            .and_then(|a| base.join(a.attr("href")?).ok())
+            .filter(|u| site_url(u) && u.host_str() == base.host_str() && u != base)
+            .map(Into::into)
+    });
+
+    let total_hint = text(root, ".searchtext");
+
+    Ok(Catalog {
+        galleries,
+        next,
+        previous,
+        total_hint,
+    })
+}
+
+fn parse_sprite_style(base: &Url, style: &str) -> (Option<String>, Option<i32>, Option<i32>, Option<u32>, Option<u32>) {
+    static RE_POS: OnceLock<Regex> = OnceLock::new();
+    static RE_W: OnceLock<Regex> = OnceLock::new();
+    static RE_H: OnceLock<Regex> = OnceLock::new();
+
+    let url = style_image(base, style);
+    let pos_re = RE_POS.get_or_init(|| {
+        Regex::new(r"url\([^)]+\)\s+(-?\d+)(?:px)?\s+(-?\d+)(?:px)?").expect("regex")
+    });
+    let w_re = RE_W.get_or_init(|| Regex::new(r"width\s*:\s*(\d+)px").expect("regex"));
+    let h_re = RE_H.get_or_init(|| Regex::new(r"height\s*:\s*(\d+)px").expect("regex"));
+
+    let (sx, sy) = pos_re
+        .captures(style)
+        .map(|c| {
+            (
+                c.get(1).and_then(|m| m.as_str().parse::<i32>().ok()),
+                c.get(2).and_then(|m| m.as_str().parse::<i32>().ok()),
+            )
+        })
+        .unwrap_or((None, None));
+    let w = w_re
+        .captures(style)
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().parse::<u32>().ok());
+    let h = h_re
+        .captures(style)
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().parse::<u32>().ok());
+
+    (url, sx, sy, w, h)
+}
+
+pub fn parse_previews(root: ElementRef, base: &Url) -> BTreeMap<usize, PreviewItem> {
+    let mut map = BTreeMap::new();
+    for a in root.select(&select("#gdt a[href]")) {
+        let Some(href) = a.attr("href") else { continue };
+        let Ok(url) = base.join(href) else { continue };
+        let Some((page, ptoken)) = parse_page_url(&url, base) else {
+            continue;
+        };
+
+        // Case 1: New 2024+ / normal sprite preview: <a><div style="width:...;height:...;background:transparent url(...) -Xpx -Ypx no-repeat"></div></a>
+        let mut thumb_url = None;
+        let mut sprite_x = None;
+        let mut sprite_y = None;
+        let mut width = None;
+        let mut height = None;
+
+        if let Some(div) = a.select(&select("div[style*='url(']")).next() {
+            if let Some(style) = div.attr("style") {
+                let (u, x, y, w, h) = parse_sprite_style(base, style);
+                thumb_url = u;
+                sprite_x = x;
+                sprite_y = y;
+                width = w;
+                height = h;
+            }
+        } else if let Some(img) = a.select(&select("img")).next() {
+            thumb_url = image_element(base, img);
+        } else if let Some(parent) = a.parent().and_then(ElementRef::wrap) {
+            if let Some(style) = parent.attr("style") {
+                if style.contains("url(") {
+                    let (u, x, y, w, h) = parse_sprite_style(base, style);
+                    thumb_url = u;
+                    sprite_x = x;
+                    sprite_y = y;
+                    width = w;
+                    height = h;
+                }
+            }
+        }
+
+        map.insert(
+            page,
+            PreviewItem {
+                page,
+                page_url: url.into(),
+                ptoken,
+                thumb_url,
+                sprite_x,
+                sprite_y,
+                width,
+                height,
+            },
+        );
+    }
+    map
+}
+
+pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<Detail, String> {
+    if source.trim().is_empty() {
+        return Err("站点返回了空页面。若在里站，请检查 igneous 是否有效。".into());
+    }
+    let document = Html::parse_document(source);
+    let root = document.root_element();
+    let title = text(root, "#gn");
+    let previews = parse_previews(root, base);
+    if title.is_empty() {
+        return Err(page_error(
+            root,
+            "找不到画廊详情。画廊可能已删除、仅限里站访问或需要重新登录。",
+        ));
+    }
+    let (gid, token) = parse_gallery_id_token(base).ok_or("无效的画廊地址")?;
+
+    let mut posted = String::new();
+    let mut language = String::new();
+    let mut file_size = String::new();
+    let mut total = 0usize;
+    let mut favorited_count = String::new();
+
+    for row in root.select(&select("#gdd tr")) {
+        let cells: Vec<_> = row.select(&select("td")).map(clean_text).collect();
+        let [label, value] = cells.as_slice() else {
+            continue;
+        };
+        match label.trim_end_matches(':') {
+            "Posted" => posted = value.clone(),
+            "Language" => language = value.clone(),
+            "File Size" => file_size = value.clone(),
+            "Length" => {
+                total = value
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("0")
+                    .replace(',', "")
+                    .parse()
+                    .unwrap_or(0);
+            }
+            "Favorited" => favorited_count = value.clone(),
+            _ => {}
+        }
+    }
+    if total == 0 {
+        total = previews.last_key_value().map_or(0, |(&n, _)| n);
+    }
+
+    let rating_label = text(root, "#rating_label");
+    let rating = rating_label
+        .split_whitespace()
+        .last()
+        .and_then(|s| s.parse::<f32>().ok())
+        .unwrap_or(0.0);
+    let rating_count = text(root, "#rating_count");
+
+    let cover = root
+        .select(&select("#gd1 [style]"))
+        .find_map(|el| style_image(base, el.attr("style")?))
+        .or_else(|| {
+            root.select(&select("#gd1 img"))
+                .find_map(|el| image_element(base, el))
+        });
+
+    let mut tag_groups = Vec::new();
+    let mut flat_tags = Vec::new();
+    for row in root.select(&select("#taglist tr")) {
+        let ns_raw = row
+            .select(&select("td.tc"))
+            .next()
+            .map(clean_text)
+            .unwrap_or_default();
+        let ns = ns_raw.trim_end_matches(':').to_string();
+        let tags: Vec<String> = row
+            .select(&select("td:nth-child(2) a"))
+            .map(clean_text)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !tags.is_empty() {
+            for t in &tags {
+                if flat_tags.len() < 16 {
+                    flat_tags.push(if ns.is_empty() {
+                        t.clone()
+                    } else {
+                        format!("{ns}:{t}")
+                    });
+                }
+            }
+            tag_groups.push(TagGroup {
+                label: namespace_label(&ns).to_string(),
+                namespace: ns,
+                tags,
+            });
+        }
+    }
+
+    let page_size = if overview_page == 0 {
+        previews.len().max(previews.last_key_value().map_or(0, |(&n, _)| n))
+    } else {
+        previews.len()
+    };
+
+    let total_overview_pages = if page_size > 0 && total > 0 {
+        total.div_ceil(page_size)
+    } else {
+        1
+    };
+
+    let uploader = text(root, "#gdn");
+    let category = text(root, "#gdc .cn, #gdc .cs, #gdc");
+
+    Ok(Detail {
+        gallery: Gallery {
+            url: base.clone().into(),
+            gid,
+            token,
+            title,
+            cover,
+            category,
+            posted,
+            pages: total,
+            rating,
+            uploader,
+            language,
+            tags: flat_tags,
+        },
+        original_title: text(root, "#gj"),
+        file_size,
+        rating_count,
+        favorited_count,
+        total,
+        page_size,
+        tag_groups,
+        previews,
+        current_overview_page: overview_page,
+        total_overview_pages,
+    })
+}
+
+pub fn parse_image_page(base: &Url, source: &str) -> Result<ImagePageInfo, String> {
+    static RE_SHOWKEY: OnceLock<Regex> = OnceLock::new();
+    static RE_NL: OnceLock<Regex> = OnceLock::new();
+    static RE_ORIGIN: OnceLock<Regex> = OnceLock::new();
+
+    let showkey_re =
+        RE_SHOWKEY.get_or_init(|| Regex::new(r#"var\s+showkey\s*=\s*"([0-9a-zA-Z_-]+)""#).unwrap());
+    let nl_re = RE_NL.get_or_init(|| Regex::new(r#"return\s+nl\('([^']+)'\)"#).unwrap());
+    let origin_re =
+        RE_ORIGIN.get_or_init(|| Regex::new(r#"href="([^"]+fullimg[^"]*)""#).unwrap());
+
+    let document = Html::parse_document(source);
+    let root = document.root_element();
+
+    let img_str = root
+        .select(&select("#img"))
+        .find_map(|el| image_element(base, el))
+        .ok_or_else(|| page_error(root, "未找到本页图片链接。"))?;
+
+    if is_509_image(&img_str) {
+        return Err("已触发 E-Hentai 509 图片配额限制，请等待恢复或登录账号/切换节点。".into());
+    }
+
+    let image_url = Url::parse(&img_str).map_err(|_| "图片地址格式无效。")?;
+    let showkey = showkey_re
+        .captures(source)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string());
+    let skip_hath_key = nl_re
+        .captures(source)
+        .and_then(|c| c.get(1))
+        .map(|m| unescape_html_basic(m.as_str()));
+    let origin_image_url = origin_re
+        .captures(source)
+        .and_then(|c| c.get(1))
+        .map(|m| unescape_html_basic(m.as_str()));
+
+    Ok(ImagePageInfo {
+        image_url,
+        showkey,
+        skip_hath_key,
+        origin_image_url,
+    })
+}
+
+pub fn parse_showpage_api(base: &Url, json_text: &str) -> Result<ImagePageInfo, String> {
+    static RE_IMG: OnceLock<Regex> = OnceLock::new();
+    static RE_NL: OnceLock<Regex> = OnceLock::new();
+    static RE_ORIGIN: OnceLock<Regex> = OnceLock::new();
+
+    let img_re = RE_IMG.get_or_init(|| Regex::new(r#"<img[^>]*src="([^"]+)""#).unwrap());
+    let nl_re = RE_NL.get_or_init(|| Regex::new(r#"return\s+nl\('([^']+)'\)"#).unwrap());
+    let origin_re =
+        RE_ORIGIN.get_or_init(|| Regex::new(r#"href="([^"]+fullimg[^"]*)""#).unwrap());
+
+    let val: serde_json::Value =
+        serde_json::from_str(json_text).map_err(|_| "showpage API 返回格式无效")?;
+    if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
+        return Err(format!("showpage API 错误：{err}"));
+    }
+
+    let i3 = val.get("i3").and_then(|v| v.as_str()).unwrap_or_default();
+    let i6 = val.get("i6").and_then(|v| v.as_str()).unwrap_or_default();
+    let i7 = val.get("i7").and_then(|v| v.as_str()).unwrap_or_default();
+
+    let raw_img = img_re
+        .captures(i3)
+        .and_then(|c| c.get(1))
+        .map(|m| unescape_html_basic(m.as_str()))
+        .ok_or("showpage API 响应中缺少图片地址")?;
+
+    if is_509_image(&raw_img) {
+        return Err("已触发 E-Hentai 509 图片配额限制，请等待恢复或切换节点。".into());
+    }
+
+    let image_url = base
+        .join(&raw_img)
+        .ok()
+        .filter(image_url)
+        .ok_or("showpage API 返回了不受支持的图片地址")?;
+
+    let skip_hath_key = nl_re
+        .captures(i6)
+        .and_then(|c| c.get(1))
+        .map(|m| unescape_html_basic(m.as_str()));
+
+    let origin_image_url = origin_re
+        .captures(if !i7.is_empty() { i7 } else { i6 })
+        .and_then(|c| c.get(1))
+        .map(|m| unescape_html_basic(m.as_str()));
+
+    Ok(ImagePageInfo {
+        image_url,
+        showkey: None,
+        skip_hath_key,
+        origin_image_url,
+    })
+}
+
+pub fn parse_home_limits(source: &str) -> Option<ImageLimits> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"You are currently at\s*<strong>\s*([\d,]+)\s*</strong>\s*towards a limit of\s*<strong>\s*([\d,]+)\s*</strong>").unwrap()
+    });
+    static RE_RESET: OnceLock<Regex> = OnceLock::new();
+    let reset_re =
+        RE_RESET.get_or_init(|| Regex::new(r"Reset Cost:\s*<strong>\s*([\d,]+)\s*</strong>").unwrap());
+
+    if let Some(caps) = re.captures(source) {
+        let current = caps[1].replace(',', "").parse().unwrap_or(0);
+        let maximum = caps[2].replace(',', "").parse().unwrap_or(0);
+        let reset_cost = reset_re
+            .captures(source)
+            .and_then(|c| c[1].replace(',', "").parse().ok())
+            .unwrap_or(0);
+        return Some(ImageLimits {
+            current,
+            maximum,
+            reset_cost,
+            raw_summary: format!("图片配额：{current} / {maximum}"),
+        });
+    }
+    if source.contains("No restrictions are currently in effect") {
+        return Some(ImageLimits {
+            current: 0,
+            maximum: 0,
+            reset_cost: 0,
+            raw_summary: "当前无图片配额限制".to_string(),
+        });
+    }
+    None
+}
+
+pub fn is_509_image(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.ends_with("/509.gif") || lower.ends_with("/509s.gif")
+}
+
+fn unescape_html_basic(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+}
+
+fn page_error(root: ElementRef, fallback: &str) -> String {
+    let title = text(root, "title").to_ascii_lowercase();
+    if title.contains("just a moment") || title.contains("access denied") {
+        return "站点触发 Cloudflare 验证或拒绝访问，请稍后重试或切换代理节点。".into();
+    }
+    let detail = text(root, ".d > p");
+    if !detail.is_empty() && detail.chars().count() <= 240 {
+        return format!("{fallback} ({detail})");
+    }
+    fallback.into()
+}
+
+pub fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else if bytes.get(4..8) == Some(b"ftyp")
+        && matches!(bytes.get(8..12), Some(b"avif" | b"avis"))
+    {
+        Some("image/avif")
+    } else {
+        None
+    }
+}

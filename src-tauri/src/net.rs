@@ -1,0 +1,361 @@
+use crate::{
+    config::{AppSettings, ConfigStore, SessionData},
+    gallery::{PRIVATE, api_url, detect_image_mime, image_url, site_url},
+};
+use reqwest::{Client, Proxy, StatusCode, header, redirect};
+use serde::Serialize;
+use std::{
+    sync::{Arc, RwLock},
+    time::Duration,
+};
+use url::Url;
+
+const HTML_LIMIT: usize = 8 * 1024 * 1024;
+const IMAGE_LIMIT: usize = 50 * 1024 * 1024;
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ExProbeResult {
+    pub status: String, // "unlocked" | "mystery" | "error"
+    pub igneous: String,
+    pub message: String,
+}
+
+pub struct Network {
+    config: Arc<ConfigStore>,
+    client: RwLock<Client>,
+}
+
+impl Network {
+    pub fn new(config: Arc<ConfigStore>) -> Result<Self, String> {
+        let settings = config.get_settings();
+        let client = build_client(&settings)?;
+        Ok(Self {
+            config,
+            client: RwLock::new(client),
+        })
+    }
+
+    pub fn rebuild_client(&self) -> Result<(), String> {
+        let settings = self.config.get_settings();
+        let next = build_client(&settings)?;
+        let mut guard = self.client.write().map_err(|_| "网络模块锁异常")?;
+        *guard = next;
+        Ok(())
+    }
+
+    fn client(&self) -> Client {
+        self.client
+            .read()
+            .expect("client rwlock poisoned")
+            .clone()
+    }
+
+    pub fn session(&self) -> SessionData {
+        self.config.get_session()
+    }
+
+    pub async fn html(&self, url: Url) -> Result<String, String> {
+        let bytes = self
+            .get_bytes(url, false, None, Duration::from_secs(15))
+            .await?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    pub async fn picture(
+        &self,
+        url: Url,
+        referer: Option<&Url>,
+    ) -> Result<(Vec<u8>, &'static str), String> {
+        self.picture_with_timeout(url, referer, Duration::from_secs(18))
+            .await
+    }
+
+    pub async fn picture_with_timeout(
+        &self,
+        url: Url,
+        referer: Option<&Url>,
+        timeout: Duration,
+    ) -> Result<(Vec<u8>, &'static str), String> {
+        let bytes = self.get_bytes(url, true, referer, timeout).await?;
+        let mime = detect_image_mime(&bytes).ok_or_else(|| {
+            if bytes.len() < 2048 {
+                let snippet = String::from_utf8_lossy(&bytes);
+                if snippet.contains("509") {
+                    return "图床返回 509 配额限制，请切换代理或稍后再试。".to_string();
+                }
+            }
+            "图床返回的数据不是有效图片（节点可能异常或限流），正在尝试换源重载。".to_string()
+        })?;
+        Ok((bytes, mime))
+    }
+
+    pub async fn showpage_api(
+        &self,
+        is_private: bool,
+        gid: u64,
+        page: usize,
+        imgkey: &str,
+        showkey: &str,
+        referer: Option<&Url>,
+    ) -> Result<String, String> {
+        let endpoint = api_url(is_private);
+        let session = self.session();
+        if is_private && !session.has_valid_igneous() {
+            return Err("里站需要有效的 igneous 通行证。".into());
+        }
+        let body = serde_json::json!({
+            "method": "showpage",
+            "gid": gid,
+            "page": page,
+            "imgkey": imgkey,
+            "showkey": showkey,
+        });
+        let origin = if is_private {
+            "https://exhentai.org"
+        } else {
+            "https://e-hentai.org"
+        };
+        let mut req = self
+            .client()
+            .post(endpoint)
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/json")
+            .json(&body);
+
+        if let Some(ref_url) = referer {
+            req = req.header(header::REFERER, ref_url.as_str());
+        }
+        let cookie = session.cookie_header_for(is_private, true);
+        if !cookie.is_empty() {
+            req = req.header(header::COOKIE, cookie);
+        }
+
+        let resp = req
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_timeout() {
+                    "showpage API 超时".to_string()
+                } else {
+                    format!("showpage API 请求失败：{e}")
+                }
+            })?;
+        if !resp.status().is_success() {
+            return Err(format!("showpage API 返回 HTTP {}", resp.status().as_u16()));
+        }
+        resp.text()
+            .await
+            .map_err(|e| format!("读取 showpage API 响应失败：{e}"))
+    }
+
+    /// Sends a clean request to https://exhentai.org/ with ONLY ipb_member_id + ipb_pass_hash
+    /// (never sending stale igneous=mystery) to fetch a fresh valid igneous cookie.
+    pub async fn probe_exhentai_igneous(&self, session: &SessionData) -> ExProbeResult {
+        if !session.is_logged_in() {
+            return ExProbeResult {
+                status: "none".into(),
+                igneous: String::new(),
+                message: "尚未登录表站账号，请先登录 E-Hentai 账号。".into(),
+            };
+        }
+
+        let cookie_header = session.cookie_header_for(true, false);
+        let resp = match self
+            .client()
+            .get("https://exhentai.org/")
+            .header(header::COOKIE, cookie_header)
+            .header(
+                header::ACCEPT,
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            )
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                return ExProbeResult {
+                    status: "error".into(),
+                    igneous: String::new(),
+                    message: format!("连接里站失败：{e}"),
+                };
+            }
+        };
+
+        let mut extracted_igneous = String::new();
+        for hv in resp.headers().get_all(header::SET_COOKIE) {
+            if let Ok(s) = hv.to_str() {
+                if let Some(pair) = s.split(';').next() {
+                    if let Some((k, v)) = pair.split_once('=') {
+                        if k.trim().eq_ignore_ascii_case("igneous") {
+                            extracted_igneous = v.trim().to_string();
+                        }
+                    }
+                }
+            }
+        }
+
+        let body = resp.text().await.unwrap_or_default();
+
+        if !extracted_igneous.is_empty() && !extracted_igneous.eq_ignore_ascii_case("mystery") {
+            return ExProbeResult {
+                status: "unlocked".into(),
+                igneous: extracted_igneous,
+                message: "已自动获取里站通行证 (igneous)，里站已解锁！".into(),
+            };
+        }
+
+        if extracted_igneous.eq_ignore_ascii_case("mystery") || body.trim().is_empty() {
+            return ExProbeResult {
+                status: "mystery".into(),
+                igneous: "mystery".into(),
+                message: "里站返回了 igneous=mystery（白屏）。常见原因：① 当前代理出口 IP 地区/机房被 ExHentai 限制（建议切换欧美/日本住宅或清洁节点后点「刷新里站通行证」）；② 账号注册时间不足 1~2 周尚未获得里站资格。".into(),
+            };
+        }
+
+        if body.contains("ExHentai.org") && body.contains("itg") {
+            return ExProbeResult {
+                status: "unlocked".into(),
+                igneous: session.igneous.clone(),
+                message: "里站访问正常。".into(),
+            };
+        }
+
+        ExProbeResult {
+            status: "error".into(),
+            igneous: String::new(),
+            message: "未能从里站获取到有效的 igneous，请检查代理节点或重试。".into(),
+        }
+    }
+
+    async fn get_bytes(
+        &self,
+        mut url: Url,
+        is_image: bool,
+        referer: Option<&Url>,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, String> {
+        let limit = if is_image { IMAGE_LIMIT } else { HTML_LIMIT };
+        let session = self.session();
+
+        for _ in 0..6 {
+            let allowed = if is_image {
+                image_url(&url)
+            } else {
+                site_url(&url)
+            };
+            if !allowed {
+                return Err(format!("请求地址不受支持：{}", url.host_str().unwrap_or("")));
+            }
+
+            let mut request = self.client().get(url.clone()).timeout(timeout);
+
+            if let Some(ref_url) = referer.filter(|s| site_url(s)) {
+                request = request.header(header::REFERER, ref_url.as_str());
+            }
+
+            if is_image {
+                request = request.header(
+                    header::ACCEPT,
+                    "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+                );
+            } else {
+                request = request.header(
+                    header::ACCEPT,
+                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                );
+            }
+
+            if url.host_str() == Some(PRIVATE) {
+                if !session.is_logged_in() || !session.has_valid_igneous() {
+                    return Err(
+                        "里站需要已登录且有效的 igneous 通行证。请前往「账号与设置」登录或刷新里站通行证。"
+                            .into(),
+                    );
+                }
+                request = request.header(header::COOKIE, session.cookie_header_for(true, true));
+            } else if site_url(&url) {
+                request = request.header(header::COOKIE, session.cookie_header_for(false, false));
+            }
+
+            let mut response = request.send().await.map_err(|e| {
+                if e.is_timeout() {
+                    "连接超时（节点响应慢，可重试或换源）。".to_string()
+                } else if e.is_connect() {
+                    "无法连接站点或图床节点，请检查网络或代理设置。".to_string()
+                } else {
+                    format!("网络请求失败：{e}")
+                }
+            })?;
+
+            if matches!(
+                response.status(),
+                StatusCode::MOVED_PERMANENTLY
+                    | StatusCode::FOUND
+                    | StatusCode::SEE_OTHER
+                    | StatusCode::TEMPORARY_REDIRECT
+                    | StatusCode::PERMANENT_REDIRECT
+            ) {
+                let location = response
+                    .headers()
+                    .get(header::LOCATION)
+                    .and_then(|h| h.to_str().ok())
+                    .ok_or("站点返回了无效的跳转地址。")?;
+                url = url
+                    .join(location)
+                    .map_err(|_| "站点返回了无效的跳转地址。")?;
+                continue;
+            }
+
+            if !response.status().is_success() {
+                return Err(format!("站点返回 HTTP {}。", response.status().as_u16()));
+            }
+
+            if response.content_length().is_some_and(|n| n > limit as u64) {
+                return Err("返回的文件超过大小限制。".into());
+            }
+
+            let mut bytes = Vec::with_capacity(
+                response
+                    .content_length()
+                    .map(|n| n.min(2 * 1024 * 1024) as usize)
+                    .unwrap_or(16 * 1024),
+            );
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|_| "下载数据时连接中断，请重试。".to_string())?
+            {
+                if bytes.len() + chunk.len() > limit {
+                    return Err("返回的文件超过大小限制。".into());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            return Ok(bytes);
+        }
+
+        Err("站点重定向次数过多。".into())
+    }
+}
+
+fn build_client(settings: &AppSettings) -> Result<Client, String> {
+    let mut builder = Client::builder()
+        .user_agent(USER_AGENT)
+        .connect_timeout(Duration::from_secs(10))
+        .pool_max_idle_per_host(12)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_nodelay(true)
+        .redirect(redirect::Policy::none());
+
+    if !settings.proxy_url.is_empty() {
+        let proxy = Proxy::all(&settings.proxy_url)
+            .map_err(|e| format!("代理地址无效 ({})：{e}", settings.proxy_url))?;
+        builder = builder.proxy(proxy);
+    }
+
+    builder
+        .build()
+        .map_err(|e| format!("初始化网络客户端失败：{e}"))
+}

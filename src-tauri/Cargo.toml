@@ -1,0 +1,21 @@
+[package]
+name = "ehviewer-desktop"
+version = "1.2.3"
+edition = "2024"
+license = "GPL-3.0-only"
+build = "build.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "system-proxy", "gzip", "brotli", "deflate", "json", "socks", "charset"] }
+scraper = "0.27"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["sync", "time", "fs", "net", "io-util", "macros", "rt-multi-thread"] }
+url = "2"
+regex = "1"
+http = "1"
