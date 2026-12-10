@@ -92,12 +92,14 @@ export interface Detail {
 }
 
 export interface ImageQuotaInfo {
+  mode: 'account' | 'ip_unrestricted' | 'ip_restricted' | string;
   current: number;
   limit: number;
   regen_per_min: number;
   reset_cost_gp: number;
   remaining: number;
   percent_used: number;
+  summary: string;
 }
 
 export interface ArchiveOption {

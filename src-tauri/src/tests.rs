@@ -434,12 +434,36 @@ fn parses_image_limits_and_archiver_pages() {
         </div>
     </body></html>"#;
     let quota = parse_image_limits(home_html).unwrap();
+    assert_eq!(quota.mode, "account");
     assert_eq!(quota.current, 1240);
     assert_eq!(quota.limit, 50000);
     assert_eq!(quota.remaining, 48760);
     assert_eq!(quota.regen_per_min, 3);
     assert_eq!(quota.reset_cost_gp, 1240);
     assert_eq!(quota.percent_used, 2);
+
+    // IP-based limits (no restrictions currently in effect)
+    let ip_ok_html = r#"<html><body>
+        <div class="homebox">
+            <p>Due to widespread usage of bulk downloaders, high-resolution images can be limited.</p>
+            <p>You are currently using IP-based limits. No restrictions are currently in effect.</p>
+            <p>Alternatively, you can unlock a high-resolution quota for 24 hours by spending <strong>20,000</strong> GP.</p>
+        </div>
+    </body></html>"#;
+    let q_ip_ok = parse_image_limits(ip_ok_html).unwrap();
+    assert_eq!(q_ip_ok.mode, "ip_unrestricted");
+    assert_eq!(q_ip_ok.reset_cost_gp, 20000);
+
+    // IP-based limits (restricted)
+    let ip_lim_html = r#"<html><body>
+        <div class="homebox">
+            <p>You are currently using IP-based limits. High-resolution images are currently limited for your IP.</p>
+            <p>Alternatively, you can unlock a high-resolution quota for 24 hours by spending <strong>20,000</strong> GP.</p>
+        </div>
+    </body></html>"#;
+    let q_ip_lim = parse_image_limits(ip_lim_html).unwrap();
+    assert_eq!(q_ip_lim.mode, "ip_restricted");
+    assert_eq!(q_ip_lim.reset_cost_gp, 20000);
 
     let detail_base = Url::parse("https://e-hentai.org/g/12345/abcdef1234/").unwrap();
     let detail_snip = r##"<a href="#" onclick="return popUp('https://e-hentai.org/archiver.php?gid=12345&amp;token=abcdef1234&amp;or=12345--deadbeef',480,320)">Archive Download</a>"##;

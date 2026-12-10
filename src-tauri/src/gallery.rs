@@ -106,12 +106,15 @@ pub struct PreviewItem {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ImageQuotaInfo {
+    /// "account" | "ip_unrestricted" | "ip_restricted"
+    pub mode: String,
     pub current: u64,
     pub limit: u64,
     pub regen_per_min: u64,
     pub reset_cost_gp: u64,
     pub remaining: u64,
     pub percent_used: u8,
+    pub summary: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1020,6 +1023,7 @@ pub fn parse_image_limits(source: &str) -> Result<ImageQuotaInfo, String> {
     static RE_LIMIT: OnceLock<Regex> = OnceLock::new();
     static RE_REGEN: OnceLock<Regex> = OnceLock::new();
     static RE_RESET: OnceLock<Regex> = OnceLock::new();
+    static RE_UNLOCK: OnceLock<Regex> = OnceLock::new();
 
     if source.trim().is_empty() {
         return Err("站点返回了空页面，请检查登录状态或代理。".into());
@@ -1032,54 +1036,116 @@ pub fn parse_image_limits(source: &str) -> Result<ImageQuotaInfo, String> {
         return Err("查看实时配额需要先登录 E-Hentai 账号。".into());
     }
 
+    // Prefer the first .homebox (Image Limits section) when available so later boxes don't interfere
+    let box_text = root
+        .select(&select(".homebox"))
+        .next()
+        .map(clean_text)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| full.clone());
+    let box_lower = box_text.to_ascii_lowercase();
+
     let limit_re = RE_LIMIT.get_or_init(|| {
-        Regex::new(r"(?i)currently\s+at\s+([\d,]+)\s+towards\s+a\s+limit\s+of\s+([\d,]+)")
+        Regex::new(r"(?i)(?:currently\s+at|has\s+used)\s+([\d,]+)\s+towards\s+a\s+limit\s+of\s+([\d,]+)")
             .expect("regex")
     });
     let regen_re = RE_REGEN
         .get_or_init(|| Regex::new(r"(?i)rate\s+of\s+([\d,]+)\s+per\s+minute").expect("regex"));
     let reset_re = RE_RESET
         .get_or_init(|| Regex::new(r"(?i)reset\s+cost\s*:\s*([\d,]+)\s*gp").expect("regex"));
+    let unlock_re = RE_UNLOCK
+        .get_or_init(|| Regex::new(r"(?i)spending\s+([\d,]+)\s*gp").expect("regex"));
 
-    let caps = limit_re.captures(&full).ok_or_else(|| {
-        page_error(
-            root,
-            "未能从账号主页解析到图片配额信息，请确认已登录 E-Hentai 账号。",
-        )
-    })?;
-    let current = caps
-        .get(1)
-        .and_then(|m| m.as_str().replace(',', "").parse::<u64>().ok())
-        .unwrap_or(0);
-    let limit = caps
-        .get(2)
-        .and_then(|m| m.as_str().replace(',', "").parse::<u64>().ok())
-        .unwrap_or(0);
-    let regen_per_min = regen_re
-        .captures(&full)
-        .and_then(|c| c.get(1))
-        .and_then(|m| m.as_str().replace(',', "").parse::<u64>().ok())
-        .unwrap_or(0);
-    let reset_cost_gp = reset_re
-        .captures(&full)
-        .and_then(|c| c.get(1))
-        .and_then(|m| m.as_str().replace(',', "").parse::<u64>().ok())
-        .unwrap_or(0);
+    // Case 1: Account-tied numeric quota ("currently at X towards a limit of Y")
+    if let Some(caps) = limit_re.captures(&box_text).or_else(|| limit_re.captures(&full)) {
+        let current = caps
+            .get(1)
+            .and_then(|m| m.as_str().replace(',', "").parse::<u64>().ok())
+            .unwrap_or(0);
+        let limit = caps
+            .get(2)
+            .and_then(|m| m.as_str().replace(',', "").parse::<u64>().ok())
+            .unwrap_or(0);
+        let regen_per_min = regen_re
+            .captures(&box_text)
+            .or_else(|| regen_re.captures(&full))
+            .and_then(|c| c.get(1))
+            .and_then(|m| m.as_str().replace(',', "").parse::<u64>().ok())
+            .unwrap_or(0);
+        let reset_cost_gp = reset_re
+            .captures(&box_text)
+            .or_else(|| reset_re.captures(&full))
+            .and_then(|c| c.get(1))
+            .and_then(|m| m.as_str().replace(',', "").parse::<u64>().ok())
+            .unwrap_or(0);
 
-    let remaining = limit.saturating_sub(current);
-    let percent_used = current
-        .saturating_mul(100)
-        .checked_div(limit)
-        .map_or(0, |v| v.min(100) as u8);
+        let remaining = limit.saturating_sub(current);
+        let percent_used = current
+            .saturating_mul(100)
+            .checked_div(limit)
+            .map_or(0, |v| v.min(100) as u8);
 
-    Ok(ImageQuotaInfo {
-        current,
-        limit,
-        regen_per_min,
-        reset_cost_gp,
-        remaining,
-        percent_used,
-    })
+        return Ok(ImageQuotaInfo {
+            mode: "account".into(),
+            current,
+            limit,
+            regen_per_min,
+            reset_cost_gp,
+            remaining,
+            percent_used,
+            summary: String::new(),
+        });
+    }
+
+    // Case 2: Modern E-Hentai IP-based limits (no numeric counter until account-tied perk or 24h GP unlock)
+    if box_lower.contains("ip-based limits") || box_lower.contains("restrictions are currently") {
+        let unlock_cost_gp = unlock_re
+            .captures(&box_text)
+            .and_then(|c| c.get(1))
+            .and_then(|m| m.as_str().replace(',', "").parse::<u64>().ok())
+            .unwrap_or(0);
+        let unrestricted = box_lower.contains("no restrictions are currently in effect");
+        let (mode, summary) = if unrestricted {
+            (
+                "ip_unrestricted".to_string(),
+                if unlock_cost_gp > 0 {
+                    format!(
+                        "当前按出口 IP 计额，暂未触发高分辨率限制（网页端可花 {} GP 解锁 24 小时独享配额）",
+                        unlock_cost_gp
+                    )
+                } else {
+                    "当前按出口 IP 计额，暂未触发高分辨率限制".to_string()
+                },
+            )
+        } else {
+            (
+                "ip_restricted".to_string(),
+                if unlock_cost_gp > 0 {
+                    format!(
+                        "当前出口 IP 已触发高分辨率限制，建议切换清洁代理节点，或在网页端花 {} GP 解锁 24 小时配额",
+                        unlock_cost_gp
+                    )
+                } else {
+                    "当前出口 IP 已触发高分辨率限制，建议切换清洁代理节点或稍后再试".to_string()
+                },
+            )
+        };
+        return Ok(ImageQuotaInfo {
+            mode,
+            current: 0,
+            limit: 0,
+            regen_per_min: 0,
+            reset_cost_gp: unlock_cost_gp,
+            remaining: 0,
+            percent_used: 0,
+            summary,
+        });
+    }
+
+    Err(page_error(
+        root,
+        "未能从账号主页解析到图片配额信息，请确认已登录 E-Hentai 账号。",
+    ))
 }
 
 pub fn parse_archiver_page(archiver_url: &str, source: &str) -> Result<ArchiveInfo, String> {

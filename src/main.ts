@@ -27,7 +27,7 @@ import {
 } from './types';
 import './style.css';
 
-const APP_VERSION = '1.8.1';
+const APP_VERSION = '1.8.2';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -2066,22 +2066,37 @@ function syncQualityUiInPlace() {
 
 function renderQuotaRowInner(): string {
   const q = imageQuota;
+  const isAccount = q?.mode === 'account';
   const fillClass =
     q && q.percent_used >= 90 ? ' danger' : q && q.percent_used >= 70 ? ' warn' : '';
+
+  const statusHtml = imageQuotaLoading
+    ? '<span>查询中…</span>'
+    : !q
+      ? '<span>未查询</span>'
+      : isAccount
+        ? `<span>${q.current.toLocaleString()} / ${q.limit.toLocaleString()}（${q.percent_used}%）</span>`
+        : q.mode === 'ip_unrestricted'
+          ? `<span class="status-badge ok">${icon('check', 12)}<span>IP 限额 · 无限制</span></span>`
+          : `<span class="status-badge warn">${icon('alert', 12)}<span>IP 限额 · 已受限</span></span>`;
+
   const quotaDesc = imageQuotaLoading
     ? '正在查询当前账号与出口 IP 的实时图片配额…'
     : q
-      ? `剩余 ${q.remaining.toLocaleString()} · 每分钟恢复 ${q.regen_per_min}${q.reset_cost_gp > 0 ? ` · 重置需 ${q.reset_cost_gp.toLocaleString()} GP` : ''}`
+      ? isAccount
+        ? `剩余 ${q.remaining.toLocaleString()} · 每分钟恢复 ${q.regen_per_min}${q.reset_cost_gp > 0 ? ` · 重置需 ${q.reset_cost_gp.toLocaleString()} GP` : ''}`
+        : q.summary || '当前按出口 IP 计额'
       : imageQuotaError || '点击右侧刷新即可查询当前出口 IP 的实时图片配额';
+
   return `<div class="cache-meter-head">
       <span class="row-title">图片配额（Image Limits）</span>
       <span class="quota-head-right">
-        <span>${q ? `${q.current.toLocaleString()} / ${q.limit.toLocaleString()}（${q.percent_used}%）` : imageQuotaLoading ? '查询中…' : '未查询'}</span>
+        ${statusHtml}
         <button type="button" class="btn plain compact" data-action="refresh-quota"${imageQuotaLoading ? ' disabled' : ''}>${icon('refresh', 12)}<span>${imageQuotaLoading ? '查询中' : '刷新'}</span></button>
       </span>
     </div>
     ${
-      q
+      q && isAccount
         ? `<div class="progress-bar" role="progressbar" aria-label="图片配额已用占比" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${q.percent_used}"><div class="progress-bar-fill${fillClass}" style="width:${q.percent_used}%"></div></div>`
         : ''
     }
@@ -2115,9 +2130,20 @@ async function refreshImageQuota(silent = false) {
   try {
     imageQuota = await api.getImageQuota();
     imageQuotaError = '';
-  } catch (e) {
     if (!silent) {
-      imageQuotaError = errMsg(e);
+      showStatus(
+        imageQuota.mode === 'account'
+          ? `图片配额已更新：已用 ${imageQuota.current.toLocaleString()} / ${imageQuota.limit.toLocaleString()}`
+          : imageQuota.mode === 'ip_unrestricted'
+            ? '图片配额已更新：当前 IP 限额无限制。'
+            : '图片配额已更新：当前出口 IP 已触发限制。',
+      );
+    }
+  } catch (e) {
+    const msg = errMsg(e);
+    if (!silent) {
+      imageQuotaError = msg;
+      showStatus(msg);
     }
   } finally {
     imageQuotaLoading = false;
