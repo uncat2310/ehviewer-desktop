@@ -238,6 +238,7 @@ impl DownloadManager {
                 .collect();
 
             let workers = cache.download_concurrency();
+            let gentle_pacing = cache.wants_original();
             let mut join_set: tokio::task::JoinSet<Result<usize, (usize, String)>> =
                 tokio::task::JoinSet::new();
             let mut failed_err = String::new();
@@ -255,7 +256,20 @@ impl DownloadManager {
                     let dl_bin = cache_c.download_page_path(gid, page);
                     let img = match cache_c.get_page(&url_c, page, false, true).await {
                         Ok(ok) => ok,
-                        Err(_) if !flag_c.load(Ordering::SeqCst) => {
+                        Err(first_err) if !flag_c.load(Ordering::SeqCst) => {
+                            // Never hammer the server if quota/509 limit is reached
+                            if first_err.contains("509")
+                                || first_err.contains("配额上限")
+                                || first_err.contains("配额不足")
+                            {
+                                return Err((page, first_err));
+                            }
+                            if gentle_pacing || first_err.contains("429") || first_err.contains("限流") {
+                                tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+                            }
+                            if flag_c.load(Ordering::SeqCst) {
+                                return Ok(0);
+                            }
                             // Automatic single retry via alternate H@H node (?nl=)
                             cache_c
                                 .get_page(&url_c, page, true, true)
@@ -279,6 +293,9 @@ impl DownloadManager {
                     .unwrap_or(false);
                     if flag_c.load(Ordering::SeqCst) {
                         return Ok(0);
+                    }
+                    if gentle_pacing {
+                        tokio::time::sleep(std::time::Duration::from_millis(240)).await;
                     }
                     if wrote {
                         Ok(page)

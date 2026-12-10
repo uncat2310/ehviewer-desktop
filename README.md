@@ -56,16 +56,18 @@
 - **完整分页跳转与标签进度记忆**：底部提供首页 / 上一页 / 智能页码 / 下一页 / 尾页与输入页码直达（近距精确步进 + 远距单请求范围定位）；在侧栏切换不同频道或表/里站时自动记忆各标签当前页码与滚动位置，切回 0ms 还原不重置。
 - **悬浮毛玻璃筛选与右键菜单**：分类筛选采用原生 Popover + CSS Anchor Positioning 悬浮毛玻璃面板，关闭自动生效、不挤动列表布局；画廊卡片与阅读器均配备定制毛玻璃右键菜单，支持一键分享、另存原图、换源重载与压缩包导出。
 - **多模式沉浸阅读器**：支持 **单页**、**双页 · 日漫（右至左）**、**双页 · 左至右** 与 **条漫长图** 四种模式；顶部 Clear Liquid Glass 胶囊集成无嵌套边框模式切换，底部配备定制进度滑块、点击页码直跳与紧凑预载状态指示。
-- **像素对齐离线下载与归档导出**：6 并发下载器自动断点续传，进度就地无闪烁刷新；支持本地 0ms 秒开离线阅读，并可通过纯 Rust UTF-8 引擎一键导出为 `.zip` / `.cbz` 漫画归档备份。
+- **原图画质保护与实时配额监控**：支持在设置中一键切换 **标准 / 优先原图 / 严格原图** 三档画质；原图模式自动启用温和并发与智能退避重试，开启「严格原图」遇限流自动暂停绝不悄悄降级低清图；账号设置内置实时 **图片配额（Image Limits）** 进度条与恢复速率查看。
+- **官方原图归档直下（Archive Download）**：在画廊详情页点击「官方原包」或卡片右键菜单即可读取 E-Hentai 官方归档体积与实时所需 GP / Credits 费用，支持先选本地保存路径再向官方归档服务器发起流式 `.zip` 直下（取消保存 0 扣费）。
+- **像素对齐离线下载与归档导出**：并发离线下载自动断点续传，进度就地无闪烁刷新；支持本地 0ms 秒开离线阅读，并可通过纯 Rust UTF-8 引擎一键导出为 `.zip` / `.cbz` 漫画归档备份。
 - **Windows 11 无边框原生质感**：统一 48px 磨砂顶栏集成醒目品牌 Logo、表/里站居中切换与原生比例窗口控制键，配合 Windows 11 原生圆角与单帧原子三态主题切换，彻底告别启动与切色闪烁。
 
 ### 下载使用
 
-前往 [Releases 页面](https://github.com/uncat2310/ehviewer-desktop/releases/latest) 下载最新版本（当前为 **`v1.7.0`**）：
+前往 [Releases 页面](https://github.com/uncat2310/ehviewer-desktop/releases/latest) 下载最新版本（当前为 **`v1.8.0`**）：
 
 | 文件名 | 说明 |
 | :--- | :--- |
-| `EhViewer-Desktop_1.7.0_x64_portable.exe` | **绿色单文件免安装版** · 下载双击即用，无需安装；支持设置内一键自动更新，配置与缓存自动保存于 `%LOCALAPPDATA%\org.ehviewer.desktop\` |
+| `EhViewer-Desktop_1.8.0_x64_portable.exe` | **绿色单文件免安装版** · 下载双击即用，无需安装；支持设置内一键自动更新，配置与缓存自动保存于 `%LOCALAPPDATA%\org.ehviewer.desktop\` |
 
 > 系统要求：Windows 10 / 11 (x64)，内置或已安装 Microsoft Edge WebView2 Runtime（Windows 11 默认自带）。
 
@@ -126,14 +128,16 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - **Full Pagination, Page Jump & Per-Tab Memory**: Navigate with First / Prev / numbered page pills / Next / Last and direct page jump (exact cursor stepping for nearby pages, single-request range jump for distant pages), while preserving each tab's exact page and scroll offset across sidebar switches with 0ms instant restore.
 - **Floating Filter Popover & Bespoke Context Menus**: Native Popover + CSS Anchor Positioning category filter with spring motion and auto-apply on dismiss, plus frosted context menus on gallery cards and reader pages for sharing, saving full-res images, H@H reload, and ZIP/CBZ export.
 - **Multi-Mode Immersive Reader**: Switch seamlessly between **Single Page**, **Double Page (Manga RTL)**, **Double Page (LTR)**, and **Webtoon** vertical scroll inside a refined Clear Liquid Glass HUD featuring borderless controls, a custom precision scrubber, clickable inline page jump, and a compact preload indicator.
-- **Aligned Offline Downloads & ZIP/CBZ Export**: 6-worker parallel downloader with pixel-aligned action slots, flicker-free in-place progress updates, instant offline reading, and a pure-Rust UTF-8 `.zip` / `.cbz` exporter.
+- **Original Image Protection & Real-Time Quota**: Switch between **Standard**, **Prefer Original**, and **Strict Original** quality modes right in **Settings** — with gentle concurrency and automatic backoff to prevent burst throttling, zero silent resolution downgrade in Strict mode, and a live **Image Limits** meter (`home.php`).
+- **Official Archive Direct Download (`archiver.php`)**: Inspect exact Original / Resample archive sizes, GP/Credits balance, and cost directly from any gallery detail page or card context menu, then stream the official `.zip` straight to disk (picking the save destination first so cancelling spends 0 GP).
+- **Aligned Offline Downloads & ZIP/CBZ Export**: Parallel downloader with pixel-aligned action slots, flicker-free in-place progress updates, instant offline reading, and a pure-Rust UTF-8 `.zip` / `.cbz` exporter.
 - **Frameless Windows 11 Craft**: Unified 48px frosted top bar with a prominent brand logo, native Windows 11 rounded corners, custom window controls, and atomic single-frame **System / Light / Dark** switching with zero flash.
 
 ### Download
 
-Grab the latest release (**`v1.7.0`**) from [GitHub Releases](https://github.com/uncat2310/ehviewer-desktop/releases/latest):
+Grab the latest release (**`v1.8.0`**) from [GitHub Releases](https://github.com/uncat2310/ehviewer-desktop/releases/latest):
 
-- **Portable Single EXE**: `EhViewer-Desktop_1.7.0_x64_portable.exe` — zero-install single executable; just double-click to run and update in-place from **Settings** (app data is stored under `%LOCALAPPDATA%\org.ehviewer.desktop\`).
+- **Portable Single EXE**: `EhViewer-Desktop_1.8.0_x64_portable.exe` — zero-install single executable; just double-click to run and update in-place from **Settings** (app data is stored under `%LOCALAPPDATA%\org.ehviewer.desktop\`).
 
 ### Keyboard Shortcuts
 

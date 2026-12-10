@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
   AppSettings,
+  ArchiveDownloadResult,
+  ArchiveInfo,
   BrowserSyncInfo,
   CacheStats,
   Catalog,
@@ -12,6 +14,7 @@ import type {
   Entry,
   ExProbeResult,
   Gallery,
+  ImageQuotaInfo,
   SessionSummary,
   Site,
   UpdateInfo,
@@ -114,6 +117,19 @@ export const api = {
   logout: () => invoke<SessionSummary>('logout'),
 
   getSettings: () => invoke<AppSettings>('get_settings'),
+
+  getImageQuota: () => invoke<ImageQuotaInfo>('get_image_quota'),
+
+  archiveInfo: (url: string, archiverUrl?: string | null) =>
+    invoke<ArchiveInfo>('archive_info', { url, archiverUrl: archiverUrl ?? null }),
+
+  archiveDownload: (args: {
+    archiverUrl: string;
+    dltype: string;
+    dlcheck: string;
+    title: string;
+    gid: number;
+  }) => invoke<ArchiveDownloadResult | null>('archive_download', args),
 
   checkUpdate: () => invoke<UpdateInfo>('check_update'),
 

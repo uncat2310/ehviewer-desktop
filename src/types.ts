@@ -88,6 +88,44 @@ export interface Detail {
   total_overview_pages: number;
   cloud_fav_slot: number | null;
   cloud_fav_name: string;
+  archiver_url: string | null;
+}
+
+export interface ImageQuotaInfo {
+  current: number;
+  limit: number;
+  regen_per_min: number;
+  reset_cost_gp: number;
+  remaining: number;
+  percent_used: number;
+}
+
+export interface ArchiveOption {
+  dltype: 'org' | 'res' | string;
+  label: string;
+  cost: string;
+  size: string;
+  dlcheck: string;
+  is_free: boolean;
+}
+
+export interface ArchiveInfo {
+  archiver_url: string;
+  funds: string;
+  options: ArchiveOption[];
+}
+
+export interface ArchiveProgressEvent {
+  stage: 'requesting' | 'downloading' | 'done' | 'error' | string;
+  downloaded: number;
+  total: number;
+  percent: number;
+  message: string;
+}
+
+export interface ArchiveDownloadResult {
+  path: string;
+  bytes: number;
 }
 
 export interface Entry {
@@ -144,6 +182,7 @@ export interface AppSettings {
   mem_cache_mb: number;
   meta_cache_minutes: number;
   auto_check_updates: boolean;
+  image_quality: 'standard' | 'prefer_original' | 'strict_original';
 }
 
 export interface UpdateInfo {

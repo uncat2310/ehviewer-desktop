@@ -16,13 +16,21 @@ use cache::{CacheStats, ImageCacheEngine};
 use config::{AppSettings, ConfigStore, SessionSummary};
 use export::ExportResult;
 use gallery::{
-    Catalog, CloudFavOptions, CloudFavUpdateResult, Detail, Gallery, PRIVATE, PUBLIC,
-    gallery_url, parse_gallery_id_token, site_url,
+    ArchiveInfo, Catalog, CloudFavOptions, CloudFavUpdateResult, Detail, Gallery, ImageQuotaInfo,
+    PRIVATE, PUBLIC, gallery_url, parse_gallery_id_token, site_url,
 };
 use library::{DownloadItem, DownloadManager, Entry, Library};
 use net::{ExProbeResult, Network};
 use updater::UpdateInfo;
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 use tauri::{AppHandle, Emitter, Manager, State, Theme, WindowEvent};
 use url::Url;
 
@@ -701,6 +709,202 @@ async fn cloud_favorite_update(
     })
 }
 
+static ARCHIVE_DOWNLOAD_BUSY: AtomicBool = AtomicBool::new(false);
+
+struct ArchiveBusyGuard;
+impl Drop for ArchiveBusyGuard {
+    fn drop(&mut self) {
+        ARCHIVE_DOWNLOAD_BUSY.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+struct ArchiveProgressEvent {
+    stage: String, // "requesting" | "downloading" | "done" | "error"
+    downloaded: u64,
+    total: u64,
+    percent: u8,
+    message: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+struct ArchiveDownloadResult {
+    path: String,
+    bytes: u64,
+}
+
+#[tauri::command]
+async fn get_image_quota(state: State<'_, AppState>) -> Result<ImageQuotaInfo, String> {
+    if !state.config.get_session().is_logged_in() {
+        return Err("查看实时图片配额需要先登录 E-Hentai 账号。".into());
+    }
+    let home_url = Url::parse("https://e-hentai.org/home.php").expect("static home url");
+    let html = state.network.html(home_url).await?;
+    gallery::parse_image_limits(&html)
+}
+
+#[tauri::command]
+async fn archive_info(
+    state: State<'_, AppState>,
+    url: String,
+    archiver_url: Option<String>,
+) -> Result<ArchiveInfo, String> {
+    if !state.config.get_session().is_logged_in() {
+        return Err("官方归档原包下载需要先登录 E-Hentai 账号。".into());
+    }
+    let canonical = checked_gallery(&url)?;
+    let arch_url = if let Some(raw) = archiver_url.filter(|s| !s.is_empty())
+        && let Ok(parsed) = Url::parse(&raw)
+        && site_url(&parsed)
+        && parsed.path().ends_with("/archiver.php")
+    {
+        parsed
+    } else {
+        let detail_html = state.network.html(canonical.clone()).await?;
+        let found = gallery::extract_archiver_url(&canonical, &detail_html)
+            .ok_or("未能在画廊页面中找到官方归档入口，请确认已登录并具有访问权限。")?;
+        Url::parse(&found)
+            .ok()
+            .filter(site_url)
+            .ok_or("无效的官方归档入口地址。")?
+    };
+
+    let html = state.network.html(arch_url.clone()).await?;
+    gallery::parse_archiver_page(arch_url.as_str(), &html)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn archive_download(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    archiver_url: String,
+    dltype: String,
+    dlcheck: String,
+    title: String,
+    gid: u64,
+) -> Result<Option<ArchiveDownloadResult>, String> {
+    if !state.config.get_session().is_logged_in() {
+        return Err("官方归档原包下载需要先登录 E-Hentai 账号。".into());
+    }
+    let arch_url = Url::parse(&archiver_url)
+        .ok()
+        .filter(|u| site_url(u) && u.path().ends_with("/archiver.php"))
+        .ok_or("无效的官方归档请求地址。")?;
+    let clean_type = match dltype.as_str() {
+        "org" => "org",
+        "res" => "res",
+        _ => return Err("不支持的归档类型。".into()),
+    };
+
+    if ARCHIVE_DOWNLOAD_BUSY
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("已有官方归档下载正在进行中，请等待完成。".into());
+    }
+    let _busy_guard = ArchiveBusyGuard;
+
+    // Pick save path BEFORE spending GP/Credits so cancelling costs 0!
+    let suffix = if clean_type == "org" { "Original" } else { "Resample" };
+    let safe_name = format!("{} [{}] ({suffix}).zip", export::sanitize_filename(&title), gid);
+    let dest = tokio::task::spawn_blocking(move || {
+        export::pick_save_file(
+            &safe_name,
+            &[
+                ("ZIP 压缩包 (*.zip)", "*.zip"),
+                ("CBZ 漫画包 (*.cbz)", "*.cbz"),
+            ],
+            "zip",
+        )
+    })
+    .await
+    .map_err(|e| format!("打开保存对话框失败：{e}"))?;
+
+    let Some(dest_path) = dest else {
+        return Ok(None);
+    };
+
+    let _ = app.emit(
+        "archive-progress",
+        ArchiveProgressEvent {
+            stage: "requesting".into(),
+            downloaded: 0,
+            total: 0,
+            percent: 0,
+            message: "正在向 E-Hentai 申请官方归档链接…".into(),
+        },
+    );
+
+    let post_html = state
+        .network
+        .post_form(
+            arch_url.clone(),
+            &[("dltype", clean_type), ("dlcheck", dlcheck.as_str())],
+            Some(&arch_url),
+        )
+        .await?;
+
+    let download_url = gallery::parse_archiver_download_url(&arch_url, &post_html)?;
+
+    let mut part_os = dest_path.as_os_str().to_os_string();
+    part_os.push(".part");
+    let part_path = PathBuf::from(part_os);
+    let _ = tokio::fs::remove_file(&part_path).await;
+
+    let mut last_emit = Instant::now();
+    let mut last_pct: u8 = 0;
+    let app_for_cb = app.clone();
+
+    let bytes = state
+        .network
+        .stream_archive_to_file(download_url, &part_path, move |downloaded, total| {
+            let pct = downloaded
+                .saturating_mul(100)
+                .checked_div(total)
+                .map_or(0, |v| v.min(100) as u8);
+            if downloaded == 0
+                || pct >= last_pct.saturating_add(1)
+                || last_emit.elapsed() >= Duration::from_millis(160)
+            {
+                last_pct = pct;
+                last_emit = Instant::now();
+                let _ = app_for_cb.emit(
+                    "archive-progress",
+                    ArchiveProgressEvent {
+                        stage: "downloading".into(),
+                        downloaded,
+                        total,
+                        percent: pct,
+                        message: "正在高速下载官方归档压缩包…".into(),
+                    },
+                );
+            }
+        })
+        .await?;
+
+    let _ = tokio::fs::remove_file(&dest_path).await;
+    tokio::fs::rename(&part_path, &dest_path)
+        .await
+        .map_err(|e| format!("保存归档文件失败：{e}"))?;
+
+    let _ = app.emit(
+        "archive-progress",
+        ArchiveProgressEvent {
+            stage: "done".into(),
+            downloaded: bytes,
+            total: bytes,
+            percent: 100,
+            message: "官方归档下载完成！".into(),
+        },
+    );
+
+    Ok(Some(ArchiveDownloadResult {
+        path: dest_path.to_string_lossy().into_owned(),
+        bytes,
+    }))
+}
+
 #[tauri::command]
 async fn install_update(
     app: AppHandle,
@@ -1111,6 +1315,9 @@ fn main() {
             import_cookies,
             logout,
             get_settings,
+            get_image_quota,
+            archive_info,
+            archive_download,
             check_update,
             install_update,
             cloud_favorite_options,

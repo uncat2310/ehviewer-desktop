@@ -420,6 +420,82 @@ fn parses_cloud_favorite_status_folders_and_popup() {
     assert_eq!(opts_new.default_slot, 0);
 }
 
+#[test]
+fn parses_image_limits_and_archiver_pages() {
+    use crate::gallery::{
+        extract_archiver_url, parse_archiver_download_url, parse_archiver_page, parse_image_limits,
+    };
+
+    let home_html = r#"<html><body>
+        <div class="homebox">
+            <p>You are currently at <strong>1,240</strong> towards a limit of <strong>50,000</strong>.</p>
+            <p>This regenerates at a rate of <strong>3</strong> per minute.</p>
+            <p>Reset Cost: <strong>1,240</strong> GP</p>
+        </div>
+    </body></html>"#;
+    let quota = parse_image_limits(home_html).unwrap();
+    assert_eq!(quota.current, 1240);
+    assert_eq!(quota.limit, 50000);
+    assert_eq!(quota.remaining, 48760);
+    assert_eq!(quota.regen_per_min, 3);
+    assert_eq!(quota.reset_cost_gp, 1240);
+    assert_eq!(quota.percent_used, 2);
+
+    let detail_base = Url::parse("https://e-hentai.org/g/12345/abcdef1234/").unwrap();
+    let detail_snip = r##"<a href="#" onclick="return popUp('https://e-hentai.org/archiver.php?gid=12345&amp;token=abcdef1234&amp;or=12345--deadbeef',480,320)">Archive Download</a>"##;
+    let arch_url = extract_archiver_url(&detail_base, detail_snip).unwrap();
+    assert_eq!(
+        arch_url,
+        "https://e-hentai.org/archiver.php?gid=12345&token=abcdef1234&or=12345--deadbeef"
+    );
+
+    let arch_html = r#"<html><body><div id="db">
+        <p>Current Funds: <strong>42,500 GP</strong> &nbsp; <strong>8,100 Credits</strong></p>
+        <div>
+            <h2>Original Archive</h2>
+            <p><strong>Free!</strong></p>
+            <p><strong>184.2 MiB</strong></p>
+            <form method="post">
+                <input type="hidden" name="dltype" value="org" />
+                <input type="hidden" name="dlcheck" value="Download Original Archive" />
+                <input type="submit" value="Download Original Archive" />
+            </form>
+        </div>
+        <div>
+            <h2>Resample Archive</h2>
+            <p><strong>450 GP</strong></p>
+            <p><strong>42.6 MiB</strong></p>
+            <form method="post">
+                <input type="hidden" name="dltype" value="res" />
+                <input type="hidden" name="dlcheck" value="Download Resample Archive" />
+                <input type="submit" value="Download Resample Archive" />
+            </form>
+        </div>
+    </div></body></html>"#;
+    let info = parse_archiver_page(&arch_url, arch_html).unwrap();
+    assert!(info.funds.contains("42,500 GP"));
+    assert_eq!(info.options.len(), 2);
+    assert_eq!(info.options[0].dltype, "org");
+    assert!(info.options[0].is_free);
+    assert_eq!(info.options[0].size, "184.2 MiB");
+    assert_eq!(info.options[1].dltype, "res");
+    assert_eq!(info.options[1].cost, "450 GP");
+
+    let arch_base = Url::parse(&arch_url).unwrap();
+    let done_html = r#"<html><body>
+        <p id="continue"><a href="https://abc123.hath.network:12345/archive/12345/abcdef/test.zip">Click Here To Start Downloading</a></p>
+    </body></html>"#;
+    let dl_url = parse_archiver_download_url(&arch_base, done_html).unwrap();
+    assert_eq!(
+        dl_url.as_str(),
+        "https://abc123.hath.network:12345/archive/12345/abcdef/test.zip?start=1"
+    );
+
+    // Reject untrusted external redirect target
+    let evil_html = r#"<html><body><p id="continue"><a href="https://evil.example.com/archive/bad.zip">Download</a></p></body></html>"#;
+    assert!(parse_archiver_download_url(&arch_base, evil_html).is_err());
+}
+
 #[tokio::test]
 #[ignore]
 async fn live_smoke_pagination_and_detail() {

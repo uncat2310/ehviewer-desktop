@@ -5,6 +5,8 @@ import appLogoUrl from './assets/app-logo.png';
 import {
   EH_CATEGORIES,
   type AppSettings,
+  type ArchiveInfo,
+  type ArchiveProgressEvent,
   type BrowserSyncInfo,
   type CacheStats,
   type Catalog,
@@ -14,6 +16,7 @@ import {
   type DownloadItem,
   type Entry,
   type Gallery,
+  type ImageQuotaInfo,
   type PreviewItem,
   type Section,
   type SessionSummary,
@@ -24,7 +27,7 @@ import {
 } from './types';
 import './style.css';
 
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -176,6 +179,7 @@ let settings: AppSettings = {
   mem_cache_mb: 96,
   meta_cache_minutes: 15,
   auto_check_updates: true,
+  image_quality: 'standard',
 };
 
 let session: SessionSummary = {
@@ -214,6 +218,27 @@ let updateChecking = false;
 let updateInstalling = false;
 let updateProgress: UpdateProgressEvent | null = null;
 let updateError = '';
+
+// Real-time E-Hentai image limit quota state
+let imageQuota: ImageQuotaInfo | null = null;
+let imageQuotaLoading = false;
+let imageQuotaError = '';
+
+// Official archive download dialog state
+interface ArchiveDialogState {
+  url: string;
+  gid: number;
+  title: string;
+  archiverUrl: string | null;
+  loading: boolean;
+  downloading: boolean;
+  error: string;
+  info: ArchiveInfo | null;
+  progress: ArchiveProgressEvent | null;
+  opener: HTMLElement | null;
+}
+let archiveDialog: ArchiveDialogState | null = null;
+let archiveSeq = 0;
 
 // Cloud favorite picker dialog state
 interface CloudFavDialogState {
@@ -748,6 +773,7 @@ function openOfflineReader(item: DownloadItem, returnTo: 'downloads' | 'list' = 
     total_overview_pages: 1,
     cloud_fav_slot: null,
     cloud_fav_name: '',
+    archiver_url: null,
   };
   openReader(startPage, returnTo);
 }
@@ -1147,6 +1173,7 @@ function renderDetailView(): string {
           }</button>
           <button type="button" class="btn${entry?.favorite ? ' fav-active' : ''}" data-action="toggle-favorite" title="仅保存在本机，支持离线查看">${icon('bookmark', 14)}<span>${entry?.favorite ? '已本地收藏' : '本地收藏'}</span></button>
           ${d.total > 0 ? dlButton : ''}
+          ${d.total > 0 ? `<button type="button" class="btn" data-action="open-archive-modal" title="通过 E-Hentai 官方归档直接下载整本原图压缩包">${icon('archive', 14)}<span>官方原包</span></button>` : ''}
           ${dl && dl.completed > 0 ? `<button type="button" class="btn" data-action="export-zip" data-gid="${g.gid}">${icon('archive', 14)}<span>导出压缩包</span></button>` : ''}
           <button type="button" class="btn plain" data-action="share-detail">${icon('share', 14)}<span>分享</span></button>
           <button type="button" class="btn plain" data-open-external="${esc(g.url)}">${icon('globe', 14)}<span>在浏览器打开</span></button>
@@ -1335,6 +1362,39 @@ function renderSettingsView(): string {
           </div>
           ${exBadge}
         </div>
+        ${
+          session.logged_in
+            ? (() => {
+                const q = imageQuota;
+                const fillClass =
+                  q && q.percent_used >= 90
+                    ? ' danger'
+                    : q && q.percent_used >= 70
+                      ? ' warn'
+                      : '';
+                const quotaDesc = imageQuotaLoading
+                  ? '正在查询当前账号与出口 IP 的实时图片配额…'
+                  : q
+                    ? `剩余 ${q.remaining.toLocaleString()} · 每分钟恢复 ${q.regen_per_min}${q.reset_cost_gp > 0 ? ` · 重置需 ${q.reset_cost_gp.toLocaleString()} GP` : ''}`
+                    : imageQuotaError || '点击查询当前出口 IP 的实时图片配额';
+                return `<div class="inset-row">
+                  <div class="quota-bar-row">
+                    <div class="quota-nums">
+                      <span class="row-title">图片配额（Image Limits）</span>
+                      <span>${q ? `${q.current.toLocaleString()} / ${q.limit.toLocaleString()}（${q.percent_used}%）` : imageQuotaLoading ? '查询中…' : '未查询'}</span>
+                    </div>
+                    ${
+                      q
+                        ? `<div class="progress-bar" role="progressbar" aria-label="图片配额已用占比" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${q.percent_used}"><div class="progress-bar-fill${fillClass}" style="width:${q.percent_used}%"></div></div>`
+                        : ''
+                    }
+                    <span class="row-desc">${esc(quotaDesc)}</span>
+                  </div>
+                  <button type="button" class="btn" data-action="refresh-quota"${imageQuotaLoading ? ' disabled' : ''}>${icon('refresh', 14)}<span>${imageQuotaLoading ? '查询中' : '刷新配额'}</span></button>
+                </div>`;
+              })()
+            : ''
+        }
         <div class="inset-row">
           <div class="row-copy">
             <span class="row-title">账号同步</span>
@@ -1369,6 +1429,17 @@ function renderSettingsView(): string {
               <button type="button" class="seg-btn ${settings.theme === 'system' ? 'active' : ''}" aria-pressed="${settings.theme === 'system'}" data-theme-choice="system">跟随系统</button>
               <button type="button" class="seg-btn ${settings.theme === 'light' ? 'active' : ''}" aria-pressed="${settings.theme === 'light'}" data-theme-choice="light">浅色</button>
               <button type="button" class="seg-btn ${settings.theme === 'dark' ? 'active' : ''}" aria-pressed="${settings.theme === 'dark'}" data-theme-choice="dark">深色</button>
+            </div>
+          </div>
+          <div class="inset-row">
+            <div class="row-copy">
+              <span class="row-title">图片画质与原图保护</span>
+              <span class="row-desc" id="quality-desc">${esc(imageQualityDesc(settings.image_quality))}</span>
+            </div>
+            <div class="segmented" role="group" aria-label="图片画质">
+              <button type="button" class="seg-btn ${settings.image_quality === 'standard' ? 'active' : ''}" aria-pressed="${settings.image_quality === 'standard'}" data-quality-choice="standard">标准</button>
+              <button type="button" class="seg-btn ${settings.image_quality === 'prefer_original' ? 'active' : ''}" aria-pressed="${settings.image_quality === 'prefer_original'}" data-quality-choice="prefer_original">优先原图</button>
+              <button type="button" class="seg-btn ${settings.image_quality === 'strict_original' ? 'active' : ''}" aria-pressed="${settings.image_quality === 'strict_original'}" data-quality-choice="strict_original">严格原图</button>
             </div>
           </div>
           <div class="inset-row">
@@ -2009,6 +2080,280 @@ async function submitCloudFavUpdate(remove: boolean) {
   }
 }
 
+function imageQualityDesc(q: AppSettings['image_quality']): string {
+  if (q === 'strict_original') {
+    return '强制拉取无损原图（温和并发防限流），遇限流暂停绝不降级成低清图';
+  }
+  if (q === 'prefer_original') {
+    return '优先拉取无损原图（温和并发防限流），单张受限时平滑回退标准图';
+  }
+  return '跟随 E-Hentai 账号设置（网页设为 Original 即直接出原图，否则高速省配额）';
+}
+
+function syncQualityUiInPlace() {
+  document.querySelectorAll<HTMLButtonElement>('[data-quality-choice]').forEach((el) => {
+    const active = el.dataset.qualityChoice === settings.image_quality;
+    el.classList.toggle('active', active);
+    el.setAttribute('aria-pressed', String(active));
+  });
+  const desc = document.querySelector<HTMLElement>('#quality-desc');
+  if (desc) desc.textContent = imageQualityDesc(settings.image_quality);
+}
+
+async function refreshImageQuota(silent = false) {
+  if (!session.logged_in || imageQuotaLoading) return;
+  imageQuotaLoading = true;
+  if (!silent) {
+    imageQuotaError = '';
+    if (view === 'settings') renderShell(false, false);
+  }
+  try {
+    imageQuota = await api.getImageQuota();
+    imageQuotaError = '';
+  } catch (e) {
+    if (!silent) {
+      imageQuotaError = errMsg(e);
+    }
+  } finally {
+    imageQuotaLoading = false;
+    if (view === 'settings') renderShell(false, false);
+  }
+}
+
+function ensureArchiveDialog(): HTMLDialogElement {
+  let dialog = document.querySelector<HTMLDialogElement>('#archive-modal');
+  if (!dialog) {
+    dialog = document.createElement('dialog');
+    dialog.id = 'archive-modal';
+    dialog.setAttribute('closedby', 'any');
+    dialog.setAttribute('aria-labelledby', 'archive-modal-title');
+    document.body.appendChild(dialog);
+
+    dialog.addEventListener('cancel', (e) => {
+      if (archiveDialog?.downloading) e.preventDefault();
+    });
+
+    dialog.addEventListener('close', () => {
+      const opener = archiveDialog?.opener ?? null;
+      archiveDialog = null;
+      if (opener && opener.isConnected) opener.focus({ preventScroll: true });
+    });
+
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      const outside = (e: PointerEvent) => {
+        const r = dialog!.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let pressedOutside = false;
+      dialog.addEventListener('pointerdown', (e) => {
+        pressedOutside = outside(e);
+      });
+      dialog.addEventListener('pointerup', (e) => {
+        if (pressedOutside && outside(e) && !archiveDialog?.downloading) dialog!.close();
+      });
+    }
+
+    dialog.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button');
+      if (!btn || !archiveDialog) return;
+      if (btn.dataset.archiveAction === 'close' && !archiveDialog.downloading) {
+        dialog!.close();
+        return;
+      }
+      if (btn.dataset.archiveAction === 'retry' && !archiveDialog.loading) {
+        void openArchiveModal(
+          archiveDialog.url,
+          archiveDialog.gid,
+          archiveDialog.title,
+          archiveDialog.archiverUrl,
+          archiveDialog.opener,
+        );
+        return;
+      }
+      if (btn.dataset.archiveDltype && !archiveDialog.downloading && archiveDialog.info) {
+        const opt = archiveDialog.info.options.find((o) => o.dltype === btn.dataset.archiveDltype);
+        if (opt) void runArchiveDownload(opt);
+      }
+    });
+  }
+  return dialog;
+}
+
+function patchArchiveProgressInPlace(ev: ArchiveProgressEvent) {
+  const fill = document.querySelector<HTMLDivElement>('#archive-progress-fill');
+  const msg = document.querySelector<HTMLElement>('#archive-progress-msg');
+  const nums = document.querySelector<HTMLElement>('#archive-progress-nums');
+  if (!fill || !msg || !nums) {
+    renderArchiveDialogBody();
+    return;
+  }
+  fill.style.width = `${ev.percent}%`;
+  fill.classList.toggle('done', ev.stage === 'done');
+  msg.textContent = ev.message;
+  nums.textContent =
+    ev.total > 0
+      ? `${formatBytes(ev.downloaded)} / ${formatBytes(ev.total)} (${ev.percent}%)`
+      : ev.downloaded > 0
+        ? formatBytes(ev.downloaded)
+        : '';
+}
+
+function renderArchiveDialogBody() {
+  const dialog = document.querySelector<HTMLDialogElement>('#archive-modal');
+  if (!dialog || !archiveDialog) return;
+  const st = archiveDialog;
+  dialog.setAttribute('closedby', st.downloading ? 'none' : 'any');
+
+  let bodyHtml = '';
+  if (st.downloading) {
+    const p = st.progress;
+    const pct = p?.percent ?? 0;
+    const nums =
+      p && p.total > 0
+        ? `${formatBytes(p.downloaded)} / ${formatBytes(p.total)} (${pct}%)`
+        : p && p.downloaded > 0
+          ? formatBytes(p.downloaded)
+          : '';
+    bodyHtml = `<div style="display:grid;gap:10px;padding:6px 0">
+      <div class="update-progress-head">
+        <strong id="archive-progress-msg">${esc(p?.message || '正在向 E-Hentai 申请官方归档…')}</strong>
+        <span id="archive-progress-nums">${esc(nums)}</span>
+      </div>
+      <div class="progress-bar" role="progressbar" aria-label="官方归档下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
+        <div id="archive-progress-fill" class="progress-bar-fill${p?.stage === 'done' ? ' done' : ''}" style="width:${pct}%"></div>
+      </div>
+      <p class="row-desc">直接由 E-Hentai 官方归档服务器高速流式写入本地 ZIP，请勿关闭窗口。</p>
+    </div>`;
+  } else if (st.loading) {
+    bodyHtml = `<div style="display:flex;align-items:center;gap:10px;padding:12px 0">
+      <div class="spinner"></div>
+      <span class="row-desc">正在读取画廊官方归档体积与所需 GP / 额度…</span>
+    </div>`;
+  } else if (st.error) {
+    bodyHtml = `<div class="modal-error" role="alert">${esc(st.error)}</div>
+      <div class="actions" style="justify-content:flex-end">
+        <button type="button" class="btn" data-archive-action="retry">重试</button>
+        <button type="button" class="btn" data-archive-action="close">关闭</button>
+      </div>`;
+  } else if (st.info) {
+    bodyHtml = `<div class="archive-option-list">
+      ${st.info.options
+        .map(
+          (opt) => `<div class="archive-option-row">
+            <div class="row-copy">
+              <span class="row-title">${esc(opt.label)}</span>
+              <div class="archive-option-meta">
+                ${opt.size ? `<span>${esc(opt.size)}</span>` : ''}
+                <span class="status-badge ${opt.is_free ? 'ok' : 'accent'}">${esc(opt.cost)}</span>
+              </div>
+            </div>
+            <button type="button" class="btn${opt.dltype === 'org' ? ' prominent' : ''}" data-archive-dltype="${esc(opt.dltype)}">${icon('download', 14)}<span>${opt.dltype === 'org' ? '下载原包' : '下载重采样'}</span></button>
+          </div>`,
+        )
+        .join('')}
+    </div>
+    <p class="row-desc">点击下载后会先弹出「另存为」窗口，取消保存不会扣除任何 GP 或 Credits。</p>
+    <div class="actions" style="justify-content:flex-end">
+      <button type="button" class="btn" data-archive-action="close">关闭</button>
+    </div>`;
+  }
+
+  dialog.innerHTML = `<div class="archive-head-row">
+      <h1 id="archive-modal-title">官方归档下载</h1>
+      ${st.info?.funds ? `<span class="archive-funds-pill">${esc(st.info.funds)}</span>` : ''}
+    </div>
+    <p class="row-desc" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(st.title)}">${esc(st.title)}</p>
+    ${bodyHtml}`;
+}
+
+async function openArchiveModal(
+  galleryUrl: string,
+  gid: number,
+  title: string,
+  archiverUrl: string | null = null,
+  opener: HTMLElement | null = null,
+) {
+  if (!session.logged_in) {
+    showStatus('官方原图归档需要先登录 E-Hentai 账号', {
+      label: '前往登录',
+      onClick: () => openSettingsPage(),
+    });
+    return;
+  }
+  const seq = ++archiveSeq;
+  archiveDialog = {
+    url: galleryUrl,
+    gid,
+    title,
+    archiverUrl,
+    loading: true,
+    downloading: false,
+    error: '',
+    info: null,
+    progress: null,
+    opener,
+  };
+  const dialog = ensureArchiveDialog();
+  renderArchiveDialogBody();
+  if (!dialog.open) dialog.showModal();
+
+  try {
+    const info = await api.archiveInfo(galleryUrl, archiverUrl);
+    if (seq !== archiveSeq || !archiveDialog) return;
+    archiveDialog.loading = false;
+    archiveDialog.info = info;
+    renderArchiveDialogBody();
+  } catch (e) {
+    if (seq !== archiveSeq || !archiveDialog) return;
+    archiveDialog.loading = false;
+    archiveDialog.error = errMsg(e);
+    renderArchiveDialogBody();
+  }
+}
+
+async function runArchiveDownload(opt: { dltype: string; dlcheck: string; label: string }) {
+  const st = archiveDialog;
+  if (!st || !st.info || st.downloading) return;
+  const archiverUrl = st.info.archiver_url;
+  st.downloading = true;
+  st.error = '';
+  st.progress = {
+    stage: 'requesting',
+    downloaded: 0,
+    total: 0,
+    percent: 0,
+    message: '请选择保存位置…',
+  };
+  renderArchiveDialogBody();
+
+  try {
+    const res = await api.archiveDownload({
+      archiverUrl,
+      dltype: opt.dltype,
+      dlcheck: opt.dlcheck,
+      title: st.title,
+      gid: st.gid,
+    });
+    if (!archiveDialog) return;
+    archiveDialog.downloading = false;
+    if (!res) {
+      // User cancelled save dialog — 0 GP spent
+      archiveDialog.progress = null;
+      renderArchiveDialogBody();
+      return;
+    }
+    document.querySelector<HTMLDialogElement>('#archive-modal')?.close();
+    showStatus(`官方归档已保存（${formatBytes(res.bytes)}）：${res.path}`, null, 6000);
+  } catch (e) {
+    if (archiveDialog) {
+      archiveDialog.downloading = false;
+      archiveDialog.progress = null;
+      archiveDialog.error = errMsg(e);
+      renderArchiveDialogBody();
+    }
+  }
+}
+
 function renderShell(restoreScroll = false, animate = false) {
   stopReaderTimers();
   syncWindowTitle();
@@ -2591,6 +2936,9 @@ function openSettingsPage() {
     cacheStatsData = st;
     if (view === 'settings') renderShell(false, false);
   });
+  if (session.logged_in && !imageQuota && !imageQuotaLoading) {
+    void refreshImageQuota(true);
+  }
   renderShell(true, false);
 }
 
@@ -2857,6 +3205,19 @@ app.addEventListener('click', async (event) => {
     syncThemeUiInPlace();
     return;
   }
+  if (button.dataset.qualityChoice) {
+    const nextQ = button.dataset.qualityChoice as AppSettings['image_quality'];
+    await persistSettingPatch({ image_quality: nextQ });
+    syncQualityUiInPlace();
+    const label =
+      nextQ === 'strict_original'
+        ? '严格原图（遇限流绝不降级）'
+        : nextQ === 'prefer_original'
+          ? '优先原图（温和并发防限流）'
+          : '标准画质';
+    showStatus(`图片画质：${label}`);
+    return;
+  }
 
   switch (button.dataset.action) {
     case 'go-home':
@@ -2939,6 +3300,20 @@ app.addEventListener('click', async (event) => {
         void openCloudFavModal(detail.gallery.url, detail.gallery.title, button);
       }
       break;
+    case 'open-archive-modal':
+      if (detail) {
+        void openArchiveModal(
+          detail.gallery.url,
+          detail.gallery.gid,
+          detail.gallery.title,
+          detail.archiver_url,
+          button,
+        );
+      }
+      break;
+    case 'refresh-quota':
+      void refreshImageQuota(false);
+      break;
     case 'start-browser-sync':
       button.disabled = true;
       try {
@@ -2998,6 +3373,8 @@ app.addEventListener('click', async (event) => {
       browserSync = null;
       cloudFavSlotsCache = null;
       cloudFavCat = null;
+      imageQuota = null;
+      imageQuotaError = '';
       preferredFavSection = 'favorites';
       tabStates.clear();
       if (settings.site === 'private') await persistSettingPatch({ site: 'public' });
@@ -3401,6 +3778,13 @@ async function bootstrap() {
     }
   });
 
+  await listen<ArchiveProgressEvent>('archive-progress', (event) => {
+    if (archiveDialog) {
+      archiveDialog.progress = event.payload;
+      patchArchiveProgressInPlace(event.payload);
+    }
+  });
+
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (ev) => {
     osTheme = ev.matches ? 'dark' : 'light';
     if (settings.theme === 'system') {
@@ -3741,6 +4125,12 @@ function initContextMenu() {
       }
 
       specs.push(
+        {
+          kind: 'cmd',
+          label: '官方原图归档 (ZIP)…',
+          iconName: 'archive',
+          run: () => openArchiveModal(g.url, g.gid, g.title, null, card),
+        },
         { kind: 'sep' },
         {
           kind: 'cmd',

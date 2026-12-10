@@ -104,6 +104,33 @@ pub struct PreviewItem {
     pub height: Option<u32>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct ImageQuotaInfo {
+    pub current: u64,
+    pub limit: u64,
+    pub regen_per_min: u64,
+    pub reset_cost_gp: u64,
+    pub remaining: u64,
+    pub percent_used: u8,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ArchiveOption {
+    pub dltype: String,  // "org" | "res"
+    pub label: String,   // "原图归档 (Original)" | "重采样归档 (Resample)"
+    pub cost: String,    // e.g. "Free!", "1,250 GP", "125 Credits"
+    pub size: String,    // e.g. "184.2 MiB"
+    pub dlcheck: String, // exact POST submit field value
+    pub is_free: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ArchiveInfo {
+    pub archiver_url: String,
+    pub funds: String,
+    pub options: Vec<ArchiveOption>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Detail {
     pub gallery: Gallery,
@@ -121,6 +148,8 @@ pub struct Detail {
     pub cloud_fav_slot: Option<u8>,
     #[serde(default)]
     pub cloud_fav_name: String,
+    #[serde(default)]
+    pub archiver_url: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -128,8 +157,7 @@ pub struct ImagePageInfo {
     pub image_url: Url,
     pub showkey: Option<String>,
     pub skip_hath_key: Option<String>,
-    #[allow(dead_code)]
-    pub origin_image_url: Option<String>,
+    pub origin_image_url: Option<Url>,
 }
 
 fn web_url(url: &Url) -> bool {
@@ -941,6 +969,8 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
             (None, String::new())
         };
 
+    let archiver_url = extract_archiver_url(base, source);
+
     Ok(Detail {
         gallery: Gallery {
             url: base.clone().into(),
@@ -968,7 +998,256 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
         total_overview_pages,
         cloud_fav_slot,
         cloud_fav_name,
+        archiver_url,
     })
+}
+
+pub fn extract_archiver_url(base: &Url, source: &str) -> Option<String> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r#"['"](https?://(?:e-hentai|exhentai)\.org/archiver\.php\?[^'"]+|/?archiver\.php\?[^'"]+)['"]"#)
+            .expect("regex")
+    });
+    let raw = re
+        .captures(source)
+        .and_then(|c| c.get(1))
+        .map(|m| unescape_html_basic(m.as_str()))?;
+    let parsed = base.join(&raw).ok().filter(site_url)?;
+    Some(parsed.into())
+}
+
+pub fn parse_image_limits(source: &str) -> Result<ImageQuotaInfo, String> {
+    static RE_LIMIT: OnceLock<Regex> = OnceLock::new();
+    static RE_REGEN: OnceLock<Regex> = OnceLock::new();
+    static RE_RESET: OnceLock<Regex> = OnceLock::new();
+
+    if source.trim().is_empty() {
+        return Err("站点返回了空页面，请检查登录状态或代理。".into());
+    }
+    let document = Html::parse_document(source);
+    let root = document.root_element();
+    let full = clean_text(root);
+    let lower = full.to_ascii_lowercase();
+    if lower.contains("requires you to log on") || lower.contains("must be logged in") {
+        return Err("查看实时配额需要先登录 E-Hentai 账号。".into());
+    }
+
+    let limit_re = RE_LIMIT.get_or_init(|| {
+        Regex::new(r"(?i)currently\s+at\s+([\d,]+)\s+towards\s+a\s+limit\s+of\s+([\d,]+)")
+            .expect("regex")
+    });
+    let regen_re = RE_REGEN
+        .get_or_init(|| Regex::new(r"(?i)rate\s+of\s+([\d,]+)\s+per\s+minute").expect("regex"));
+    let reset_re = RE_RESET
+        .get_or_init(|| Regex::new(r"(?i)reset\s+cost\s*:\s*([\d,]+)\s*gp").expect("regex"));
+
+    let caps = limit_re.captures(&full).ok_or_else(|| {
+        page_error(
+            root,
+            "未能从账号主页解析到图片配额信息，请确认已登录 E-Hentai 账号。",
+        )
+    })?;
+    let current = caps
+        .get(1)
+        .and_then(|m| m.as_str().replace(',', "").parse::<u64>().ok())
+        .unwrap_or(0);
+    let limit = caps
+        .get(2)
+        .and_then(|m| m.as_str().replace(',', "").parse::<u64>().ok())
+        .unwrap_or(0);
+    let regen_per_min = regen_re
+        .captures(&full)
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().replace(',', "").parse::<u64>().ok())
+        .unwrap_or(0);
+    let reset_cost_gp = reset_re
+        .captures(&full)
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().replace(',', "").parse::<u64>().ok())
+        .unwrap_or(0);
+
+    let remaining = limit.saturating_sub(current);
+    let percent_used = current
+        .saturating_mul(100)
+        .checked_div(limit)
+        .map_or(0, |v| v.min(100) as u8);
+
+    Ok(ImageQuotaInfo {
+        current,
+        limit,
+        regen_per_min,
+        reset_cost_gp,
+        remaining,
+        percent_used,
+    })
+}
+
+pub fn parse_archiver_page(archiver_url: &str, source: &str) -> Result<ArchiveInfo, String> {
+    static RE_FUNDS: OnceLock<Regex> = OnceLock::new();
+    if source.trim().is_empty() {
+        return Err("归档页面返回为空，请检查登录态或代理设置。".into());
+    }
+    let document = Html::parse_document(source);
+    let root = document.root_element();
+    let full = clean_text(root);
+    let lower = full.to_ascii_lowercase();
+    if lower.contains("requires you to log on") || lower.contains("must be logged in") {
+        return Err("官方原图归档下载需要先登录 E-Hentai 账号。".into());
+    }
+
+    let funds_re = RE_FUNDS.get_or_init(|| {
+        Regex::new(r"(?i)current\s+funds\s*:\s*([\d,]+\s*GP(?:\s+[\d,]+\s*Credits)?|[\d,]+\s*Credits)")
+            .expect("regex")
+    });
+    let funds = funds_re
+        .captures(&full)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().trim().replace("  ", " · "))
+        .unwrap_or_default();
+
+    let mut options = Vec::new();
+    for form in root.select(&select("form")) {
+        let Some(dltype) = form
+            .select(&select("input[name='dltype']"))
+            .next()
+            .and_then(|el| el.attr("value"))
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| v == "org" || v == "res")
+        else {
+            continue;
+        };
+
+        let dlcheck = form
+            .select(&select("input[name='dlcheck']"))
+            .next()
+            .and_then(|el| el.attr("value"))
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| {
+                if dltype == "org" {
+                    "Download Original Archive".to_string()
+                } else {
+                    "Download Resample Archive".to_string()
+                }
+            });
+
+        // Walk up to the column container that holds <h2> + <p><strong>cost</strong></p> + <p><strong>size</strong></p>
+        let container = form
+            .parent()
+            .and_then(ElementRef::wrap)
+            .and_then(|p| {
+                if p.select(&select("strong")).next().is_some() {
+                    Some(p)
+                } else {
+                    p.parent().and_then(ElementRef::wrap)
+                }
+            });
+
+        let mut strongs: Vec<String> = container
+            .map(|c| {
+                c.select(&select("strong"))
+                    .map(clean_text)
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut cost = String::new();
+        let mut size = String::new();
+        for s in strongs.drain(..) {
+            let sl = s.to_ascii_lowercase();
+            if size.is_empty()
+                && (sl.contains("kib")
+                    || sl.contains("mib")
+                    || sl.contains("gib")
+                    || sl.contains("kb")
+                    || sl.contains("mb")
+                    || sl.contains("gb"))
+            {
+                size = s;
+            } else if cost.is_empty() {
+                cost = s;
+            }
+        }
+        if cost.is_empty() {
+            cost = "以站点实时结算为准".to_string();
+        }
+        let is_free = cost.to_ascii_lowercase().contains("free");
+        let label = if dltype == "org" {
+            "原图归档 (Original)".to_string()
+        } else {
+            "重采样归档 (Resample)".to_string()
+        };
+
+        options.push(ArchiveOption {
+            dltype,
+            label,
+            cost,
+            size,
+            dlcheck,
+            is_free,
+        });
+    }
+
+    if options.is_empty() {
+        return Err(page_error(
+            root,
+            "无法解析该画廊的官方归档选项，画廊可能不可归档或登录态失效。",
+        ));
+    }
+
+    Ok(ArchiveInfo {
+        archiver_url: archiver_url.to_string(),
+        funds,
+        options,
+    })
+}
+
+pub fn parse_archiver_download_url(base: &Url, source: &str) -> Result<Url, String> {
+    static RE_LOC: OnceLock<Regex> = OnceLock::new();
+    if source.trim().is_empty() {
+        return Err("归档服务器返回空响应，请重试。".into());
+    }
+    let document = Html::parse_document(source);
+    let root = document.root_element();
+
+    let raw_link = root
+        .select(&select("#continue a[href], a[href*='/archive/']"))
+        .next()
+        .and_then(|a| a.attr("href"))
+        .map(unescape_html_basic)
+        .or_else(|| {
+            let re = RE_LOC.get_or_init(|| {
+                Regex::new(r#"document\.location\s*=\s*["']([^"']+)["']"#).expect("regex")
+            });
+            re.captures(source)
+                .and_then(|c| c.get(1))
+                .map(|m| unescape_html_basic(m.as_str()))
+        });
+
+    let Some(link) = raw_link else {
+        let full = clean_text(root);
+        let lower = full.to_ascii_lowercase();
+        if lower.contains("insufficient") || lower.contains("not have enough") {
+            return Err("账户 GP 或 Credits 余额不足，无法创建该官方归档。".into());
+        }
+        return Err(page_error(
+            root,
+            "未能获取到官方归档下载地址，请检查账户余额或稍后重试。",
+        ));
+    };
+
+    let mut url = base
+        .join(&link)
+        .ok()
+        .filter(image_url)
+        .ok_or("官方归档返回了不受信任的下载服务器地址。")?;
+
+    let has_start = url.query_pairs().any(|(k, _)| k == "start");
+    if !has_start {
+        url.query_pairs_mut().append_pair("start", "1");
+    }
+    Ok(url)
 }
 
 pub fn parse_image_page(base: &Url, source: &str) -> Result<ImagePageInfo, String> {
@@ -1006,7 +1285,9 @@ pub fn parse_image_page(base: &Url, source: &str) -> Result<ImagePageInfo, Strin
     let origin_image_url = origin_re
         .captures(source)
         .and_then(|c| c.get(1))
-        .map(|m| unescape_html_basic(m.as_str()));
+        .map(|m| unescape_html_basic(m.as_str()))
+        .and_then(|raw| base.join(&raw).ok())
+        .filter(|u| site_url(u) || self::image_url(u));
 
     Ok(ImagePageInfo {
         image_url,
@@ -1058,9 +1339,12 @@ pub fn parse_showpage_api(base: &Url, json_text: &str) -> Result<ImagePageInfo, 
         .map(|m| unescape_html_basic(m.as_str()));
 
     let origin_image_url = origin_re
-        .captures(if !i7.is_empty() { i7 } else { i6 })
+        .captures(i7)
+        .or_else(|| origin_re.captures(i6))
         .and_then(|c| c.get(1))
-        .map(|m| unescape_html_basic(m.as_str()));
+        .map(|m| unescape_html_basic(m.as_str()))
+        .and_then(|raw| base.join(&raw).ok())
+        .filter(|u| site_url(u) || self::image_url(u));
 
     Ok(ImagePageInfo {
         image_url,

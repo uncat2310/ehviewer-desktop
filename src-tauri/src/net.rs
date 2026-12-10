@@ -141,15 +141,139 @@ impl Network {
     ) -> Result<(Vec<u8>, &'static str), String> {
         let bytes = self.get_bytes(url, true, referer, timeout).await?;
         let mime = detect_image_mime(&bytes).ok_or_else(|| {
-            if bytes.len() < 2048 {
-                let snippet = String::from_utf8_lossy(&bytes);
-                if snippet.contains("509") {
-                    return "图床返回 509 配额限制，请切换代理或稍后再试。".to_string();
-                }
+            let snippet = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_ascii_lowercase();
+            if snippet.contains("509")
+                || snippet.contains("reached the limit")
+                || snippet.contains("image limit")
+                || snippet.contains("temporarily banned")
+                || snippet.contains("insufficient gp")
+            {
+                return "已触发图片配额上限或原图限流（509/配额不足），请在设置中查看实时配额或更换代理节点。".to_string();
+            }
+            if snippet.contains("flood") || snippet.contains("too many requests") {
+                return "触发站点频率限制（429），正在自动退避重试。".to_string();
             }
             "图床返回的数据不是有效图片（节点可能异常或限流），正在尝试换源重载。".to_string()
         })?;
         Ok((bytes, mime))
+    }
+
+    pub async fn stream_archive_to_file<F>(
+        &self,
+        mut url: Url,
+        dest_part: &std::path::Path,
+        mut on_progress: F,
+    ) -> Result<u64, String>
+    where
+        F: FnMut(u64, u64),
+    {
+        use tokio::io::AsyncWriteExt;
+        const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB safety ceiling
+
+        let session = self.session();
+        let mut response = None;
+
+        for _ in 0..7 {
+            if !image_url(&url) {
+                return Err(format!("归档下载地址不受支持：{}", url.host_str().unwrap_or("")));
+            }
+            let mut req = self
+                .client()
+                .get(url.clone())
+                .timeout(Duration::from_secs(600))
+                .header(header::ACCEPT, "application/zip,application/octet-stream,*/*");
+
+            if url.host_str() == Some(PRIVATE) && session.has_valid_igneous() {
+                req = req.header(header::COOKIE, session.cookie_header_for(true, true));
+            } else if site_url(&url) {
+                req = req.header(header::COOKIE, session.cookie_header_for(false, false));
+            }
+
+            let resp = req.send().await.map_err(|e| {
+                if e.is_timeout() {
+                    "连接官方归档服务器超时，请重试。".to_string()
+                } else {
+                    format!("连接官方归档服务器失败：{e}")
+                }
+            })?;
+
+            if matches!(
+                resp.status(),
+                StatusCode::MOVED_PERMANENTLY
+                    | StatusCode::FOUND
+                    | StatusCode::SEE_OTHER
+                    | StatusCode::TEMPORARY_REDIRECT
+                    | StatusCode::PERMANENT_REDIRECT
+            ) {
+                let loc = resp
+                    .headers()
+                    .get(header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or("归档服务器返回了无效的重定向地址。")?;
+                url = url
+                    .join(loc)
+                    .map_err(|_| "归档服务器返回了无效的重定向地址。")?;
+                continue;
+            }
+
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "官方归档服务器返回 HTTP {}。",
+                    resp.status().as_u16()
+                ));
+            }
+            response = Some(resp);
+            break;
+        }
+
+        let mut resp = response.ok_or("官方归档重定向次数过多。")?;
+        let total = resp.content_length().unwrap_or(0);
+        if total > MAX_ARCHIVE_BYTES {
+            return Err("归档文件超过 2 GB 安全上限。".into());
+        }
+
+        let mut file = tokio::fs::File::create(dest_part)
+            .await
+            .map_err(|e| format!("无法创建目标文件：{e}"))?;
+
+        let mut downloaded: u64 = 0;
+        let mut header_sig = [0u8; 4];
+        let mut header_filled = 0usize;
+        on_progress(0, total);
+
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("下载官方归档中断：{e}"))?
+        {
+            if header_filled < 4 {
+                let take = (4 - header_filled).min(chunk.len());
+                header_sig[header_filled..header_filled + take].copy_from_slice(&chunk[..take]);
+                header_filled += take;
+            }
+            downloaded = downloaded.saturating_add(chunk.len() as u64);
+            if downloaded > MAX_ARCHIVE_BYTES {
+                drop(file);
+                let _ = tokio::fs::remove_file(dest_part).await;
+                return Err("归档文件超过 2 GB 安全上限。".into());
+            }
+            file.write_all(&chunk)
+                .await
+                .map_err(|e| format!("写入归档文件失败：{e}"))?;
+            on_progress(downloaded, total);
+        }
+
+        file.flush()
+            .await
+            .map_err(|e| format!("刷新归档文件失败：{e}"))?;
+        drop(file);
+
+        if downloaded < 22 || &header_sig != b"PK\x03\x04" {
+            let _ = tokio::fs::remove_file(dest_part).await;
+            return Err("服务器返回的内容不是有效的 ZIP 归档包（链接可能已过期或节点异常），请重试。".into());
+        }
+
+        Ok(downloaded)
     }
 
     pub async fn showpage_api(
@@ -368,6 +492,14 @@ impl Network {
                 continue;
             }
 
+            if response.status() == StatusCode::TOO_MANY_REQUESTS
+                || response.status() == StatusCode::SERVICE_UNAVAILABLE
+            {
+                return Err(format!(
+                    "触发站点临时限流（HTTP {}），请稍候重试。",
+                    response.status().as_u16()
+                ));
+            }
             if !response.status().is_success() {
                 return Err(format!("站点返回 HTTP {}。", response.status().as_u16()));
             }

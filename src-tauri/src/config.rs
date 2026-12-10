@@ -113,6 +113,8 @@ pub struct AppSettings {
     pub meta_cache_minutes: u64,
     /// Automatically check GitHub releases on startup
     pub auto_check_updates: bool,
+    /// "standard" | "prefer_original" | "strict_original"
+    pub image_quality: String,
 }
 
 impl Default for AppSettings {
@@ -129,6 +131,7 @@ impl Default for AppSettings {
             mem_cache_mb: 96,
             meta_cache_minutes: 15,
             auto_check_updates: true,
+            image_quality: "standard".to_string(),
         }
     }
 }
@@ -204,6 +207,12 @@ impl ConfigStore {
         }
         if !matches!(data.theme.as_str(), "dark" | "light" | "system") {
             data.theme = "system".to_string();
+        }
+        if !matches!(
+            data.image_quality.as_str(),
+            "standard" | "prefer_original" | "strict_original"
+        ) {
+            data.image_quality = "standard".to_string();
         }
         atomic_write_json(&self.settings_path, &data)?;
         if let Ok(mut guard) = self.settings.write() {

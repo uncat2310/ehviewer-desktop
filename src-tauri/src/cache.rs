@@ -463,18 +463,25 @@ impl ImageCacheEngine {
         rt
     }
 
-    fn mem_page_key(gid: u64, page: usize) -> String {
-        format!("p:{gid}:{page}")
+    fn mem_page_key(gid: u64, page: usize, orig: bool) -> String {
+        if orig {
+            format!("p:{gid}:{page}:o")
+        } else {
+            format!("p:{gid}:{page}")
+        }
     }
 
     fn mem_thumb_key(url: &str) -> String {
         format!("t:{:016x}", fnv1a64(url.as_bytes()))
     }
 
-    fn disk_page_path(&self, gid: u64, page: usize) -> PathBuf {
-        self.cache_pages_dir
-            .join(gid.to_string())
-            .join(format!("{page}.bin"))
+    fn disk_page_path(&self, gid: u64, page: usize, orig: bool) -> PathBuf {
+        let filename = if orig {
+            format!("{page}_orig.bin")
+        } else {
+            format!("{page}.bin")
+        };
+        self.cache_pages_dir.join(gid.to_string()).join(filename)
     }
 
     pub fn download_page_path(&self, gid: u64, page: usize) -> PathBuf {
@@ -483,8 +490,21 @@ impl ImageCacheEngine {
             .join(format!("{page}.bin"))
     }
 
+    pub fn wants_original(&self) -> bool {
+        matches!(
+            self.config.get_settings().image_quality.as_str(),
+            "prefer_original" | "strict_original"
+        )
+    }
+
     pub fn download_concurrency(&self) -> usize {
-        self.config.get_settings().concurrency.clamp(4, 8)
+        let s = self.config.get_settings();
+        if matches!(s.image_quality.as_str(), "prefer_original" | "strict_original") {
+            // Gentle concurrency in original mode avoids triggering E-Hentai fullimg burst limits
+            s.concurrency.clamp(1, 3)
+        } else {
+            s.concurrency.clamp(4, 8)
+        }
     }
 
     fn disk_thumb_path(&self, url: &str) -> PathBuf {
@@ -514,11 +534,13 @@ impl ImageCacheEngine {
     }
 
     pub fn is_page_cached(&self, gid: u64, page: usize) -> bool {
-        let key = Self::mem_page_key(gid, page);
+        let orig = self.wants_original();
+        let key_orig = Self::mem_page_key(gid, page, true);
+        let key_std = Self::mem_page_key(gid, page, false);
         if self
             .page_mem
             .lock()
-            .map(|m| m.map.contains_key(&key))
+            .map(|m| m.map.contains_key(&key_orig) || (!orig && m.map.contains_key(&key_std)))
             .unwrap_or(false)
         {
             return true;
@@ -526,7 +548,8 @@ impl ImageCacheEngine {
         if self.download_page_path(gid, page).exists() {
             return true;
         }
-        self.disk_page_path(gid, page).exists()
+        self.disk_page_path(gid, page, true).exists()
+            || (!orig && self.disk_page_path(gid, page, false).exists())
     }
 
     pub fn cached_pages_list(&self, gid: u64, total: usize) -> Vec<usize> {
@@ -538,10 +561,13 @@ impl ImageCacheEngine {
         if let Ok(mem) = self.page_mem.lock() {
             for k in mem.map.keys() {
                 if let Some(rest) = k.strip_prefix(&prefix)
-                    && let Ok(p) = rest.parse::<usize>()
-                        && p >= 1 && p <= cap {
-                            found.insert(p);
-                        }
+                    && let Some(num_part) = rest.split(':').next()
+                    && let Ok(p) = num_part.parse::<usize>()
+                    && p >= 1
+                    && p <= cap
+                {
+                    found.insert(p);
+                }
             }
         }
 
@@ -554,10 +580,12 @@ impl ImageCacheEngine {
                 for entry in entries.flatten() {
                     if let Some(name) = entry.file_name().to_str()
                         && let Some(stem) = name.strip_suffix(".bin")
-                            && let Ok(p) = stem.parse::<usize>()
-                                && p >= 1 && p <= cap {
-                                    found.insert(p);
-                                }
+                        && let Ok(p) = stem.strip_suffix("_orig").unwrap_or(stem).parse::<usize>()
+                        && p >= 1
+                        && p <= cap
+                    {
+                        found.insert(p);
+                    }
                 }
             }
         }
@@ -676,14 +704,23 @@ impl ImageCacheEngine {
             return Err("无效的页码".into());
         }
 
-        let mkey = Self::mem_page_key(gid, page);
+        let quality = self.config.get_settings().image_quality;
+        let want_orig = matches!(quality.as_str(), "prefer_original" | "strict_original");
+        let mkey = Self::mem_page_key(gid, page, want_orig);
+        let mkey_orig = Self::mem_page_key(gid, page, true);
 
         if !force_reload {
             // 1. Check hot memory LRU cache first (0.05ms, zero disk syscall!)
-            if let Ok(mut mem) = self.page_mem.lock()
-                && let Some(hit) = mem.get(&mkey) {
+            if let Ok(mut mem) = self.page_mem.lock() {
+                if let Some(hit) = mem.get(&mkey_orig) {
                     return Ok(hit);
                 }
+                if !want_orig
+                    && let Some(hit) = mem.get(&mkey)
+                {
+                    return Ok(hit);
+                }
+            }
 
             // 2. Check permanent offline downloads (offloaded from async thread)
             let dl_bin = self.download_page_path(gid, page);
@@ -694,21 +731,31 @@ impl ImageCacheEngine {
                 return Ok(hit);
             }
 
-            // 3. Check disk cache (offloaded from async thread)
-            let bin_path = self.disk_page_path(gid, page);
-            if let Some(hit) = Self::read_disk_image_async(bin_path).await {
+            // 3. Check disk cache (always prefer cached original if present)
+            let orig_path = self.disk_page_path(gid, page, true);
+            if let Some(hit) = Self::read_disk_image_async(orig_path).await {
                 if let Ok(mut mem) = self.page_mem.lock() {
-                    mem.insert(mkey, hit.clone());
+                    mem.insert(mkey_orig, hit.clone());
                 }
                 return Ok(hit);
             }
+            if !want_orig {
+                let bin_path = self.disk_page_path(gid, page, false);
+                if let Some(hit) = Self::read_disk_image_async(bin_path).await {
+                    if let Ok(mut mem) = self.page_mem.lock() {
+                        mem.insert(mkey, hit.clone());
+                    }
+                    return Ok(hit);
+                }
+            }
         } else {
-            // Force reload (user clicked "换源重载"): evict cached copy first
+            // Force reload (user clicked "换源重载"): evict cached copies first
             if let Ok(mut mem) = self.page_mem.lock() {
                 mem.remove(&mkey);
+                mem.remove(&mkey_orig);
             }
-            let bin_path = self.disk_page_path(gid, page);
-            let _ = fs::remove_file(&bin_path);
+            let _ = fs::remove_file(self.disk_page_path(gid, page, false));
+            let _ = fs::remove_file(self.disk_page_path(gid, page, true));
         }
 
         // Singleflight deduplication
@@ -841,46 +888,95 @@ impl ImageCacheEngine {
             guard.skip_hath_keys.insert(page, nl.clone());
         }
 
-        // Step 3: Fast H@H download with aggressive 7s failover when nl switch key is available!
-        let first_timeout = if info.skip_hath_key.is_some() {
-            Duration::from_secs(7)
-        } else {
-            Duration::from_secs(18)
-        };
-        let downloaded = match self
-            .network
-            .picture_with_timeout(info.image_url.clone(), Some(&page_url), first_timeout)
-            .await
+        // Step 3: Download according to image_quality ("standard" | "prefer_original" | "strict_original")
+        let quality = self.config.get_settings().image_quality;
+        let want_orig = matches!(quality.as_str(), "prefer_original" | "strict_original");
+        let strict_orig = quality == "strict_original";
+
+        let mut downloaded_orig = None;
+        let mut orig_err = String::new();
+
+        if want_orig
+            && let Some(orig_url) = info.origin_image_url.clone()
         {
-            Ok(ok) => ok,
-            Err(first_err) => {
-                if let Some(nl) = info.skip_hath_key.as_deref() {
-                    let mut retry_page_url = page_url.clone();
-                    retry_page_url.query_pairs_mut().append_pair("nl", nl);
-                    if let Ok(html) = self.network.html(retry_page_url.clone()).await {
-                        if let Ok(retry_info) = parse_image_page(&retry_page_url, &html) {
-                            if let Some(next_nl) = &retry_info.skip_hath_key {
-                                let mut guard = rt.write().await;
-                                guard.skip_hath_keys.insert(page, next_nl.clone());
+            match self
+                .network
+                .picture_with_timeout(orig_url.clone(), Some(&page_url), Duration::from_secs(28))
+                .await
+            {
+                Ok(ok) => downloaded_orig = Some(ok),
+                Err(first_orig_err) => {
+                    // Single gentle backoff retry on transient/rate-limit errors (never hammer fullimg)
+                    let is_hard_quota = first_orig_err.contains("509")
+                        || first_orig_err.contains("配额上限")
+                        || first_orig_err.contains("配额不足");
+                    if !is_hard_quota {
+                        tokio::time::sleep(Duration::from_millis(1600)).await;
+                        match self
+                            .network
+                            .picture_with_timeout(orig_url, Some(&page_url), Duration::from_secs(30))
+                            .await
+                        {
+                            Ok(ok) => downloaded_orig = Some(ok),
+                            Err(retry_err) => orig_err = retry_err,
+                        }
+                    } else {
+                        orig_err = first_orig_err;
+                    }
+                }
+            }
+        }
+
+        let (downloaded, stored_as_orig) = if let Some(ok) = downloaded_orig {
+            (ok, true)
+        } else if strict_orig && info.origin_image_url.is_some() {
+            return Err(format!("严格原图模式已阻止降级：{orig_err}"));
+        } else {
+            // Either standard mode, prefer_original fallback, or <img id="img"> is already original (no fullimg link)
+            let first_timeout = if want_orig {
+                Duration::from_secs(22)
+            } else if info.skip_hath_key.is_some() {
+                Duration::from_secs(7)
+            } else {
+                Duration::from_secs(18)
+            };
+            let ok = match self
+                .network
+                .picture_with_timeout(info.image_url.clone(), Some(&page_url), first_timeout)
+                .await
+            {
+                Ok(ok) => ok,
+                Err(first_err) => {
+                    if let Some(nl) = info.skip_hath_key.as_deref() {
+                        let mut retry_page_url = page_url.clone();
+                        retry_page_url.query_pairs_mut().append_pair("nl", nl);
+                        if let Ok(html) = self.network.html(retry_page_url.clone()).await {
+                            if let Ok(retry_info) = parse_image_page(&retry_page_url, &html) {
+                                if let Some(next_nl) = &retry_info.skip_hath_key {
+                                    let mut guard = rt.write().await;
+                                    guard.skip_hath_keys.insert(page, next_nl.clone());
+                                }
+                                self.network
+                                    .picture_with_timeout(
+                                        retry_info.image_url,
+                                        Some(&retry_page_url),
+                                        Duration::from_secs(22),
+                                    )
+                                    .await
+                                    .map_err(|e| format!("{first_err}；换源重试仍失败：{e}"))?
+                            } else {
+                                return Err(first_err);
                             }
-                            self.network
-                                .picture_with_timeout(
-                                    retry_info.image_url,
-                                    Some(&retry_page_url),
-                                    Duration::from_secs(18),
-                                )
-                                .await
-                                .map_err(|e| format!("{first_err}；换源重试仍失败：{e}"))?
                         } else {
                             return Err(first_err);
                         }
                     } else {
                         return Err(first_err);
                     }
-                } else {
-                    return Err(first_err);
                 }
-            }
+            };
+            // If there was no separate fullimg link on the page, <img id="img"> itself is already the original
+            (ok, want_orig && info.origin_image_url.is_none())
         };
 
         let cached = CachedImage {
@@ -889,9 +985,9 @@ impl ImageCacheEngine {
         };
 
         if let Ok(mut mem) = self.page_mem.lock() {
-            mem.insert(Self::mem_page_key(gid, page), cached.clone());
+            mem.insert(Self::mem_page_key(gid, page, stored_as_orig), cached.clone());
         }
-        let bin_path = self.disk_page_path(gid, page);
+        let bin_path = self.disk_page_path(gid, page, stored_as_orig);
         self.enqueue_disk_write(bin_path, cached.bytes.clone());
 
         Ok(cached)
