@@ -27,7 +27,7 @@ import {
 } from './types';
 import './style.css';
 
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.8.1';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -821,7 +821,7 @@ function filterPopoverBodyHtml(): string {
     </div>
     <div class="filter-pop-foot">
       <span class="filter-pop-status">${statusText}</span>
-      <button type="button" class="btn prominent" style="min-height:28px;padding:3px 12px;font-size:12px" data-filter-action="apply">应用筛选</button>
+      <button type="button" class="btn prominent compact" data-filter-action="apply">应用筛选</button>
     </div>`;
 }
 
@@ -1091,15 +1091,15 @@ function renderCatalogView(): string {
 function renderDetailView(): string {
   if (loading && !detail) {
     return `<div class="centered-column detail-col"><div class="detail-hero" role="status" aria-label="正在加载画廊详情">
-      <div class="skel skel-plate" style="border-radius:14px"></div>
+      <div class="skel skel-plate skel-cover-lg"></div>
       <div class="detail-copy">
-        <div class="skel" style="height:28px;width:72%"></div>
-        <div class="skel" style="height:15px;width:48%"></div>
-        <div class="skel" style="height:15px;width:60%;margin-top:8px"></div>
-        <div class="actions" style="margin-top:12px">
-          <div class="skel" style="height:34px;width:112px"></div>
-          <div class="skel" style="height:34px;width:96px"></div>
-          <div class="skel" style="height:34px;width:120px"></div>
+        <div class="skel skel-h1"></div>
+        <div class="skel skel-sub"></div>
+        <div class="skel skel-meta"></div>
+        <div class="actions skel-actions">
+          <div class="skel skel-btn-lg"></div>
+          <div class="skel skel-btn-md"></div>
+          <div class="skel skel-btn-lg"></div>
         </div>
       </div>
     </div></div>`;
@@ -1163,20 +1163,22 @@ function renderDetailView(): string {
           ${g.posted ? `<span>${esc(g.posted)}</span>` : ''}
           ${g.uploader ? `<span>上传者 <button type="button" class="meta-link" data-search-tag="uploader:&quot;${esc(g.uploader)}&quot;">${esc(g.uploader)}</button></span>` : ''}
         </div>
-        <div class="actions" style="margin-top:6px">
+        <div class="actions detail-actions-primary">
           ${d.total > 0 ? `<button type="button" class="btn prominent" data-read-page="${resumePage}">${icon('book', 15)}<span>${resumePage > 1 ? `继续阅读 · 第 ${resumePage} 页` : '开始阅读'}</span></button>` : ''}
-          ${resumePage > 1 ? `<button type="button" class="btn" data-read-page="1">从第 1 页读</button>` : ''}
           <button type="button" class="btn${d.cloud_fav_slot !== null ? ' fav-active' : ''}" data-action="open-cloud-fav" title="${d.cloud_fav_slot !== null ? '管理云端收藏分类与备注' : '添加到 E-Hentai 云端收藏'}">${
             d.cloud_fav_slot !== null
               ? `<span class="card-cat-dot" style="background:${favSlotColor(d.cloud_fav_slot)}"></span><span>${esc(d.cloud_fav_name || '已云端收藏')}</span>`
               : `${icon('cloud', 15)}<span>云端收藏</span>`
           }</button>
-          <button type="button" class="btn${entry?.favorite ? ' fav-active' : ''}" data-action="toggle-favorite" title="仅保存在本机，支持离线查看">${icon('bookmark', 14)}<span>${entry?.favorite ? '已本地收藏' : '本地收藏'}</span></button>
           ${d.total > 0 ? dlButton : ''}
           ${d.total > 0 ? `<button type="button" class="btn" data-action="open-archive-modal" title="通过 E-Hentai 官方归档直接下载整本原图压缩包">${icon('archive', 14)}<span>官方原包</span></button>` : ''}
-          ${dl && dl.completed > 0 ? `<button type="button" class="btn" data-action="export-zip" data-gid="${g.gid}">${icon('archive', 14)}<span>导出压缩包</span></button>` : ''}
-          <button type="button" class="btn plain" data-action="share-detail">${icon('share', 14)}<span>分享</span></button>
-          <button type="button" class="btn plain" data-open-external="${esc(g.url)}">${icon('globe', 14)}<span>在浏览器打开</span></button>
+        </div>
+        <div class="detail-actions-secondary">
+          ${resumePage > 1 ? `<button type="button" class="btn plain" data-read-page="1">从第 1 页读</button>` : ''}
+          <button type="button" class="btn plain${entry?.favorite ? ' fav-active' : ''}" data-action="toggle-favorite" title="仅保存在本机，支持离线查看">${icon('bookmark', 13)}<span>${entry?.favorite ? '已本地收藏' : '本地收藏'}</span></button>
+          ${dl && dl.completed > 0 ? `<button type="button" class="btn plain" data-action="export-zip" data-gid="${g.gid}">${icon('archive', 13)}<span>导出压缩包</span></button>` : ''}
+          <button type="button" class="btn plain" data-action="share-detail">${icon('share', 13)}<span>分享</span></button>
+          <button type="button" class="btn plain" data-open-external="${esc(g.url)}">${icon('globe', 13)}<span>在浏览器打开</span></button>
         </div>
       </div>
     </article>
@@ -1296,7 +1298,7 @@ function renderDownloadsView(): string {
             <div class="progress-bar"><div class="progress-bar-fill${item.status === 'completed' ? ' done' : ''}" style="width:${pct}%"></div></div>
             <div class="download-status-line">
               <span>${esc(DL_STATUS_MAP[item.status] ?? item.status)} · ${item.completed}/${item.total} 页 (${pct}%)</span>
-              ${item.error ? `<span style="color:var(--danger)">${esc(item.error)}</span>` : ''}
+              ${item.error ? `<span class="text-danger">${esc(item.error)}</span>` : ''}
             </div>
           </div>
           <div class="download-actions">
@@ -1362,39 +1364,7 @@ function renderSettingsView(): string {
           </div>
           ${exBadge}
         </div>
-        ${
-          session.logged_in
-            ? (() => {
-                const q = imageQuota;
-                const fillClass =
-                  q && q.percent_used >= 90
-                    ? ' danger'
-                    : q && q.percent_used >= 70
-                      ? ' warn'
-                      : '';
-                const quotaDesc = imageQuotaLoading
-                  ? '正在查询当前账号与出口 IP 的实时图片配额…'
-                  : q
-                    ? `剩余 ${q.remaining.toLocaleString()} · 每分钟恢复 ${q.regen_per_min}${q.reset_cost_gp > 0 ? ` · 重置需 ${q.reset_cost_gp.toLocaleString()} GP` : ''}`
-                    : imageQuotaError || '点击查询当前出口 IP 的实时图片配额';
-                return `<div class="inset-row">
-                  <div class="quota-bar-row">
-                    <div class="quota-nums">
-                      <span class="row-title">图片配额（Image Limits）</span>
-                      <span>${q ? `${q.current.toLocaleString()} / ${q.limit.toLocaleString()}（${q.percent_used}%）` : imageQuotaLoading ? '查询中…' : '未查询'}</span>
-                    </div>
-                    ${
-                      q
-                        ? `<div class="progress-bar" role="progressbar" aria-label="图片配额已用占比" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${q.percent_used}"><div class="progress-bar-fill${fillClass}" style="width:${q.percent_used}%"></div></div>`
-                        : ''
-                    }
-                    <span class="row-desc">${esc(quotaDesc)}</span>
-                  </div>
-                  <button type="button" class="btn" data-action="refresh-quota"${imageQuotaLoading ? ' disabled' : ''}>${icon('refresh', 14)}<span>${imageQuotaLoading ? '查询中' : '刷新配额'}</span></button>
-                </div>`;
-              })()
-            : ''
-        }
+        ${session.logged_in ? `<div id="quota-row" class="inset-row column">${renderQuotaRowInner()}</div>` : ''}
         <div class="inset-row">
           <div class="row-copy">
             <span class="row-title">账号同步</span>
@@ -1448,13 +1418,13 @@ function renderSettingsView(): string {
               <span class="row-desc">阅读器顶部胶囊内也可随时切换</span>
             </div>
             <div class="actions">
-              <select id="s-reader-mode" name="reader_mode" class="ui-select" style="min-width:136px">
+              <select id="s-reader-mode" name="reader_mode" class="ui-select w-md">
                 <option value="single" ${settings.reader_mode === 'single' ? 'selected' : ''}>单页</option>
                 <option value="double-rtl" ${settings.reader_mode === 'double-rtl' ? 'selected' : ''}>双页 · 日漫</option>
                 <option value="double-ltr" ${settings.reader_mode === 'double-ltr' ? 'selected' : ''}>双页 · 左至右</option>
                 <option value="webtoon" ${settings.reader_mode === 'webtoon' ? 'selected' : ''}>条漫长图</option>
               </select>
-              <select id="s-fit-mode" name="fit_mode" class="ui-select" style="min-width:116px">
+              <select id="s-fit-mode" name="fit_mode" class="ui-select w-sm">
                 <option value="contain" ${settings.fit_mode === 'contain' ? 'selected' : ''}>适应窗口</option>
                 <option value="width" ${settings.fit_mode === 'width' ? 'selected' : ''}>适应宽度</option>
                 <option value="original" ${settings.fit_mode === 'original' ? 'selected' : ''}>原始尺寸</option>
@@ -1479,7 +1449,7 @@ function renderSettingsView(): string {
               <label class="row-title" for="s-meta-ttl">列表与详情缓存</label>
               <span class="row-desc">减少重复请求，点顶部刷新可强制拉取最新</span>
             </div>
-            <select id="s-meta-ttl" name="meta_cache_minutes" class="ui-select" style="min-width:136px">
+            <select id="s-meta-ttl" name="meta_cache_minutes" class="ui-select w-md">
               <option value="5" ${settings.meta_cache_minutes === 5 ? 'selected' : ''}>5 分钟</option>
               <option value="15" ${settings.meta_cache_minutes === 15 ? 'selected' : ''}>15 分钟（推荐）</option>
               <option value="30" ${settings.meta_cache_minutes === 30 ? 'selected' : ''}>30 分钟</option>
@@ -1491,7 +1461,7 @@ function renderSettingsView(): string {
               <label class="row-title" for="s-disk-cap">磁盘缓存上限</label>
               <span class="row-desc">超限时自动 LRU 清理，不影响离线下载</span>
             </div>
-            <select id="s-disk-cap" name="cache_limit_mb" class="ui-select" style="min-width:136px">
+            <select id="s-disk-cap" name="cache_limit_mb" class="ui-select w-md">
               <option value="256" ${settings.cache_limit_mb === 256 ? 'selected' : ''}>256 MB</option>
               <option value="512" ${settings.cache_limit_mb === 512 ? 'selected' : ''}>512 MB</option>
               <option value="1024" ${settings.cache_limit_mb === 1024 ? 'selected' : ''}>1 GB（推荐）</option>
@@ -1504,7 +1474,7 @@ function renderSettingsView(): string {
               <label class="row-title" for="s-mem-cap">内存缓存上限</label>
               <span class="row-desc">封面与阅读页热缓存，二次访问即开</span>
             </div>
-            <select id="s-mem-cap" name="mem_cache_mb" class="ui-select" style="min-width:136px">
+            <select id="s-mem-cap" name="mem_cache_mb" class="ui-select w-md">
               <option value="64" ${settings.mem_cache_mb === 64 ? 'selected' : ''}>64 MB（省内存）</option>
               <option value="96" ${settings.mem_cache_mb === 96 ? 'selected' : ''}>96 MB（推荐）</option>
               <option value="192" ${settings.mem_cache_mb === 192 ? 'selected' : ''}>192 MB（流畅）</option>
@@ -1526,12 +1496,12 @@ function renderSettingsView(): string {
             return `<div class="inset-row column">
               <div class="cache-meter-head">
                 <span class="row-title">缓存占用</span>
-                <span class="cache-meter-nums">磁盘 ${formatBytes(cacheStatsData.disk_bytes)} / ${settings.cache_limit_mb >= 1024 ? `${(settings.cache_limit_mb / 1024).toFixed(0)} GB` : `${settings.cache_limit_mb} MB`}（${cacheStatsData.disk_files} 项） · 内存 ${formatBytes(cacheStatsData.memory_bytes)} / ${settings.mem_cache_mb} MB</span>
+                <span id="cache-meter-nums" class="cache-meter-nums">磁盘 ${formatBytes(cacheStatsData.disk_bytes)} / ${settings.cache_limit_mb >= 1024 ? `${(settings.cache_limit_mb / 1024).toFixed(0)} GB` : `${settings.cache_limit_mb} MB`}（${cacheStatsData.disk_files} 项） · 内存 ${formatBytes(cacheStatsData.memory_bytes)} / ${settings.mem_cache_mb} MB</span>
               </div>
-              <div class="progress-bar" role="progressbar" aria-label="磁盘缓存占比" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${diskPct}">
-                <div class="progress-bar-fill" style="width:${diskPct}%"></div>
+              <div id="cache-meter-bar" class="progress-bar" role="progressbar" aria-label="磁盘缓存占比" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${diskPct}">
+                <div id="cache-meter-fill" class="progress-bar-fill" style="width:${diskPct}%"></div>
               </div>
-              <div class="actions" style="justify-content:flex-end">
+              <div class="actions actions-end">
                 <button type="button" class="btn" data-action="prune-cache">按上限整理</button>
                 <button type="button" class="btn ${armedDestructive === 'clear-cache' ? 'destructive armed' : ''}" data-action="clear-cache">${
                   armedDestructive === 'clear-cache' ? '确认清空？' : '清空缓存'
@@ -1638,7 +1608,7 @@ function renderSettingsView(): string {
     <h1 id="cookie-modal-title">粘贴浏览器 Cookie</h1>
     <p class="row-desc">粘贴整条 <code>document.cookie</code> 或填写字段；若省略 <code>igneous</code> 将自动向里站干净申请。</p>
     <div id="cookie-modal-error" class="modal-error" role="alert" aria-live="assertive"></div>
-    <form id="cookie-import-form" style="display:grid;gap:12px">
+    <form id="cookie-import-form" class="modal-form">
       <div class="modal-field">
         <label for="c-raw">整行粘贴（推荐）</label>
         <textarea id="c-raw" name="raw" rows="2" autofocus placeholder="ipb_member_id=...; ipb_pass_hash=...; igneous=..."></textarea>
@@ -1652,12 +1622,30 @@ function renderSettingsView(): string {
         </div>
       </div>
       <div class="modal-field"><label for="c-ig">igneous（可留空自动申请）</label><input id="c-ig" name="igneous" type="text" autocomplete="off" /></div>
-      <div class="actions" style="justify-content:flex-end;margin-top:4px">
+      <div class="actions modal-form-actions">
         <button type="button" class="btn" data-action="close-cookie-modal">取消</button>
         <button type="submit" class="btn prominent" id="cookie-submit-btn">验证并保存</button>
       </div>
     </form>
   </dialog>`;
+}
+
+function attachDialogBackdropFallback(
+  dialog: HTMLDialogElement,
+  canClose: () => boolean = () => true,
+) {
+  if ('closedBy' in HTMLDialogElement.prototype) return;
+  const outside = (e: PointerEvent) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  let pressedOutside = false;
+  dialog.addEventListener('pointerdown', (e) => {
+    pressedOutside = outside(e);
+  });
+  dialog.addEventListener('pointerup', (e) => {
+    if (pressedOutside && outside(e) && canClose()) dialog.close();
+  });
 }
 
 function wireDialogFallbacks() {
@@ -1673,19 +1661,7 @@ function wireDialogFallbacks() {
       target?.focus();
     }
   });
-  if (!('closedBy' in HTMLDialogElement.prototype)) {
-    const outside = (e: PointerEvent) => {
-      const r = dialog.getBoundingClientRect();
-      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-    };
-    let pressedOutside = false;
-    dialog.addEventListener('pointerdown', (e) => {
-      pressedOutside = outside(e);
-    });
-    dialog.addEventListener('pointerup', (e) => {
-      if (pressedOutside && outside(e)) dialog.close();
-    });
-  }
+  attachDialogBackdropFallback(dialog);
 }
 
 function wireSmoothImages(container: ParentNode) {
@@ -1889,19 +1865,7 @@ function ensureCloudFavDialog(): HTMLDialogElement {
       if (opener && opener.isConnected) opener.focus({ preventScroll: true });
     });
 
-    if (!('closedBy' in HTMLDialogElement.prototype)) {
-      const outside = (e: PointerEvent) => {
-        const r = dialog!.getBoundingClientRect();
-        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-      };
-      let pressedOutside = false;
-      dialog.addEventListener('pointerdown', (e) => {
-        pressedOutside = outside(e);
-      });
-      dialog.addEventListener('pointerup', (e) => {
-        if (pressedOutside && outside(e)) dialog!.close();
-      });
-    }
+    attachDialogBackdropFallback(dialog);
 
     dialog.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button');
@@ -1944,9 +1908,9 @@ function renderCloudFavDialogBody() {
   const isFavorited = st.options?.current_slot !== null && st.options?.current_slot !== undefined;
 
   dialog.innerHTML = `<h1 id="cloud-fav-title">云端收藏</h1>
-    <p class="row-desc" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(st.title)}">${esc(st.title)}</p>
+    <p class="row-desc modal-subtitle" title="${esc(st.title)}">${esc(st.title)}</p>
     ${st.error ? `<div class="modal-error" role="alert">${esc(st.error)}</div>` : ''}
-    <form id="cloud-fav-form" style="display:grid;gap:12px">
+    <form id="cloud-fav-form" class="modal-form">
       <div class="fav-slot-grid" role="radiogroup" aria-label="选择云端收藏夹">
         ${slots
           .map((s) => {
@@ -2100,12 +2064,53 @@ function syncQualityUiInPlace() {
   if (desc) desc.textContent = imageQualityDesc(settings.image_quality);
 }
 
+function renderQuotaRowInner(): string {
+  const q = imageQuota;
+  const fillClass =
+    q && q.percent_used >= 90 ? ' danger' : q && q.percent_used >= 70 ? ' warn' : '';
+  const quotaDesc = imageQuotaLoading
+    ? '正在查询当前账号与出口 IP 的实时图片配额…'
+    : q
+      ? `剩余 ${q.remaining.toLocaleString()} · 每分钟恢复 ${q.regen_per_min}${q.reset_cost_gp > 0 ? ` · 重置需 ${q.reset_cost_gp.toLocaleString()} GP` : ''}`
+      : imageQuotaError || '点击右侧刷新即可查询当前出口 IP 的实时图片配额';
+  return `<div class="cache-meter-head">
+      <span class="row-title">图片配额（Image Limits）</span>
+      <span class="quota-head-right">
+        <span>${q ? `${q.current.toLocaleString()} / ${q.limit.toLocaleString()}（${q.percent_used}%）` : imageQuotaLoading ? '查询中…' : '未查询'}</span>
+        <button type="button" class="btn plain compact" data-action="refresh-quota"${imageQuotaLoading ? ' disabled' : ''}>${icon('refresh', 12)}<span>${imageQuotaLoading ? '查询中' : '刷新'}</span></button>
+      </span>
+    </div>
+    ${
+      q
+        ? `<div class="progress-bar" role="progressbar" aria-label="图片配额已用占比" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${q.percent_used}"><div class="progress-bar-fill${fillClass}" style="width:${q.percent_used}%"></div></div>`
+        : ''
+    }
+    <span class="row-desc">${esc(quotaDesc)}</span>`;
+}
+
+function patchQuotaRowInPlace() {
+  const row = document.querySelector<HTMLDivElement>('#quota-row');
+  if (row) row.innerHTML = renderQuotaRowInner();
+}
+
+function patchCacheMeterInPlace() {
+  const nums = document.querySelector<HTMLElement>('#cache-meter-nums');
+  const fill = document.querySelector<HTMLDivElement>('#cache-meter-fill');
+  const bar = document.querySelector<HTMLDivElement>('#cache-meter-bar');
+  if (!nums || !fill || !bar) return;
+  const limitBytes = Math.max(1, settings.cache_limit_mb) * 1024 * 1024;
+  const diskPct = Math.min(100, Math.round((cacheStatsData.disk_bytes / limitBytes) * 100));
+  nums.textContent = `磁盘 ${formatBytes(cacheStatsData.disk_bytes)} / ${settings.cache_limit_mb >= 1024 ? `${(settings.cache_limit_mb / 1024).toFixed(0)} GB` : `${settings.cache_limit_mb} MB`}（${cacheStatsData.disk_files} 项） · 内存 ${formatBytes(cacheStatsData.memory_bytes)} / ${settings.mem_cache_mb} MB`;
+  fill.style.width = `${diskPct}%`;
+  bar.setAttribute('aria-valuenow', String(diskPct));
+}
+
 async function refreshImageQuota(silent = false) {
   if (!session.logged_in || imageQuotaLoading) return;
   imageQuotaLoading = true;
   if (!silent) {
     imageQuotaError = '';
-    if (view === 'settings') renderShell(false, false);
+    if (view === 'settings') patchQuotaRowInPlace();
   }
   try {
     imageQuota = await api.getImageQuota();
@@ -2116,7 +2121,7 @@ async function refreshImageQuota(silent = false) {
     }
   } finally {
     imageQuotaLoading = false;
-    if (view === 'settings') renderShell(false, false);
+    if (view === 'settings') patchQuotaRowInPlace();
   }
 }
 
@@ -2139,19 +2144,7 @@ function ensureArchiveDialog(): HTMLDialogElement {
       if (opener && opener.isConnected) opener.focus({ preventScroll: true });
     });
 
-    if (!('closedBy' in HTMLDialogElement.prototype)) {
-      const outside = (e: PointerEvent) => {
-        const r = dialog!.getBoundingClientRect();
-        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-      };
-      let pressedOutside = false;
-      dialog.addEventListener('pointerdown', (e) => {
-        pressedOutside = outside(e);
-      });
-      dialog.addEventListener('pointerup', (e) => {
-        if (pressedOutside && outside(e) && !archiveDialog?.downloading) dialog!.close();
-      });
-    }
+    attachDialogBackdropFallback(dialog, () => !archiveDialog?.downloading);
 
     dialog.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button');
@@ -2214,7 +2207,7 @@ function renderArchiveDialogBody() {
         : p && p.downloaded > 0
           ? formatBytes(p.downloaded)
           : '';
-    bodyHtml = `<div style="display:grid;gap:10px;padding:6px 0">
+    bodyHtml = `<div class="modal-progress">
       <div class="update-progress-head">
         <strong id="archive-progress-msg">${esc(p?.message || '正在向 E-Hentai 申请官方归档…')}</strong>
         <span id="archive-progress-nums">${esc(nums)}</span>
@@ -2225,13 +2218,13 @@ function renderArchiveDialogBody() {
       <p class="row-desc">直接由 E-Hentai 官方归档服务器高速流式写入本地 ZIP，请勿关闭窗口。</p>
     </div>`;
   } else if (st.loading) {
-    bodyHtml = `<div style="display:flex;align-items:center;gap:10px;padding:12px 0">
+    bodyHtml = `<div class="modal-loading">
       <div class="spinner"></div>
       <span class="row-desc">正在读取画廊官方归档体积与所需 GP / 额度…</span>
     </div>`;
   } else if (st.error) {
     bodyHtml = `<div class="modal-error" role="alert">${esc(st.error)}</div>
-      <div class="actions" style="justify-content:flex-end">
+      <div class="actions actions-end">
         <button type="button" class="btn" data-archive-action="retry">重试</button>
         <button type="button" class="btn" data-archive-action="close">关闭</button>
       </div>`;
@@ -2253,7 +2246,7 @@ function renderArchiveDialogBody() {
         .join('')}
     </div>
     <p class="row-desc">点击下载后会先弹出「另存为」窗口，取消保存不会扣除任何 GP 或 Credits。</p>
-    <div class="actions" style="justify-content:flex-end">
+    <div class="actions actions-end">
       <button type="button" class="btn" data-archive-action="close">关闭</button>
     </div>`;
   }
@@ -2262,7 +2255,7 @@ function renderArchiveDialogBody() {
       <h1 id="archive-modal-title">官方归档下载</h1>
       ${st.info?.funds ? `<span class="archive-funds-pill">${esc(st.info.funds)}</span>` : ''}
     </div>
-    <p class="row-desc" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(st.title)}">${esc(st.title)}</p>
+    <p class="row-desc modal-subtitle" title="${esc(st.title)}">${esc(st.title)}</p>
     ${bodyHtml}`;
 }
 
@@ -2594,7 +2587,7 @@ function mountReaderDom() {
         <span class="reader-title-text" title="${esc(d.gallery.title)}">${esc(d.gallery.title)}</span>
       </div>
 
-      <div style="flex:1;align-self:stretch;pointer-events:auto" data-tauri-drag-region></div>
+      <div class="reader-drag-spacer" data-tauri-drag-region></div>
 
       <div class="reader-hud-right">
         <div class="glass-capsule">
@@ -2723,7 +2716,7 @@ function makeReaderImageNode(galleryUrl: string, pageNum: number, total: number)
     img.style.opacity = '1';
   });
   img.addEventListener('error', () => {
-    overlay.innerHTML = `<span style="color:#ff6961">第 ${pageNum} 页加载失败（节点可能繁忙）</span>
+    overlay.innerHTML = `<span class="reader-err-text">第 ${pageNum} 页加载失败（节点可能繁忙）</span>
       <button type="button" class="btn prominent" data-reload-specific="${pageNum}">换源重试</button>`;
   });
 
@@ -2932,14 +2925,14 @@ function openSettingsPage() {
   section = 'settings';
   view = 'settings';
   savedScroll = sectionScrolls.get('settings') ?? 0;
+  renderShell(true, false);
   void api.cacheStats().then((st) => {
     cacheStatsData = st;
-    if (view === 'settings') renderShell(false, false);
+    if (view === 'settings') patchCacheMeterInPlace();
   });
   if (session.logged_in && !imageQuota && !imageQuotaLoading) {
     void refreshImageQuota(true);
   }
-  renderShell(true, false);
 }
 
 // ---------- Event Listeners ----------
@@ -3741,7 +3734,7 @@ async function bootstrap() {
         const line = row.querySelector<HTMLDivElement>('.download-status-line');
         if (line) {
           line.innerHTML = `<span>${esc(DL_STATUS_MAP[item.status] ?? item.status)} · ${item.completed}/${item.total} 页 (${pct}%)</span>${
-            item.error ? `<span style="color:var(--danger)">${esc(item.error)}</span>` : ''
+            item.error ? `<span class="text-danger">${esc(item.error)}</span>` : ''
           }`;
         }
         return;
