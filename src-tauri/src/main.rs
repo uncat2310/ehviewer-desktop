@@ -744,6 +744,31 @@ async fn get_image_quota(state: State<'_, AppState>) -> Result<ImageQuotaInfo, S
 }
 
 #[tauri::command]
+async fn reset_image_quota(state: State<'_, AppState>) -> Result<ImageQuotaInfo, String> {
+    if !state.config.get_session().is_logged_in() {
+        return Err("重置图片配额需要先登录 E-Hentai 账号。".into());
+    }
+    let home_url = Url::parse("https://e-hentai.org/home.php").expect("static home url");
+    let current_html = state.network.html(home_url.clone()).await?;
+    let before = gallery::parse_image_limits(&current_html)?;
+    if before.mode != "account" {
+        return Err("当前为 IP 限额模式，不支持直接重置账号配额（请在网页端查看）。".into());
+    }
+    if before.current == 0 {
+        return Ok(before);
+    }
+    let after_html = state
+        .network
+        .post_form(
+            home_url.clone(),
+            &[("reset_imagelimit", "Reset Limit")],
+            Some(&home_url),
+        )
+        .await?;
+    gallery::parse_image_limits(&after_html)
+}
+
+#[tauri::command]
 async fn archive_info(
     state: State<'_, AppState>,
     url: String,
@@ -1316,6 +1341,7 @@ fn main() {
             logout,
             get_settings,
             get_image_quota,
+            reset_image_quota,
             archive_info,
             archive_download,
             check_update,

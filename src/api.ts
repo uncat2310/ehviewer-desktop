@@ -120,6 +120,8 @@ export const api = {
 
   getImageQuota: () => invoke<ImageQuotaInfo>('get_image_quota'),
 
+  resetImageQuota: () => invoke<ImageQuotaInfo>('reset_image_quota'),
+
   archiveInfo: (url: string, archiverUrl?: string | null) =>
     invoke<ArchiveInfo>('archive_info', { url, archiverUrl: archiverUrl ?? null }),
 

@@ -63,11 +63,11 @@
 
 ### 下载使用
 
-前往 [Releases 页面](https://github.com/uncat2310/ehviewer-desktop/releases/latest) 下载最新版本（当前为 **`v1.8.2`**）：
+前往 [Releases 页面](https://github.com/uncat2310/ehviewer-desktop/releases/latest) 下载最新版本（当前为 **`v1.8.3`**）：
 
 | 文件名 | 说明 |
 | :--- | :--- |
-| `EhViewer-Desktop_1.8.2_x64_portable.exe` | **绿色单文件免安装版** · 下载双击即用，无需安装；支持设置内一键自动更新，配置与缓存自动保存于 `%LOCALAPPDATA%\org.ehviewer.desktop\` |
+| `EhViewer-Desktop_1.8.3_x64_portable.exe` | **绿色单文件免安装版** · 下载双击即用，无需安装；支持设置内一键自动更新，配置与缓存自动保存于 `%LOCALAPPDATA%\org.ehviewer.desktop\` |
 
 > 系统要求：Windows 10 / 11 (x64)，内置或已安装 Microsoft Edge WebView2 Runtime（Windows 11 默认自带）。
 
@@ -135,9 +135,9 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ### Download
 
-Grab the latest release (**`v1.8.2`**) from [GitHub Releases](https://github.com/uncat2310/ehviewer-desktop/releases/latest):
+Grab the latest release (**`v1.8.3`**) from [GitHub Releases](https://github.com/uncat2310/ehviewer-desktop/releases/latest):
 
-- **Portable Single EXE**: `EhViewer-Desktop_1.8.2_x64_portable.exe` — zero-install single executable; just double-click to run and update in-place from **Settings** (app data is stored under `%LOCALAPPDATA%\org.ehviewer.desktop\`).
+- **Portable Single EXE**: `EhViewer-Desktop_1.8.3_x64_portable.exe` — zero-install single executable; just double-click to run and update in-place from **Settings** (app data is stored under `%LOCALAPPDATA%\org.ehviewer.desktop\`).
 
 ### Keyboard Shortcuts
 

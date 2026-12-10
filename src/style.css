@@ -1018,6 +1018,19 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 }
 .actions-end { justify-content: flex-end; }
 .text-danger { color: var(--danger); }
+.inline-recovery-btn {
+  border: 0;
+  padding: 0 2px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex: none;
+  transition: opacity var(--dur-instant) ease;
+}
+.inline-recovery-btn:hover { text-decoration: underline; }
+.inline-recovery-btn:active { opacity: 0.7; }
 .reader-err-text { color: var(--danger-dark); }
 .reader-drag-spacer { flex: 1; align-self: stretch; pointer-events: auto; }
 .ui-select.w-md { min-width: 136px; }

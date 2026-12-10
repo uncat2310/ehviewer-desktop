@@ -27,7 +27,7 @@ import {
 } from './types';
 import './style.css';
 
-const APP_VERSION = '1.8.2';
+const APP_VERSION = '1.8.3';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -338,9 +338,14 @@ function armDestructive(key: string) {
   armedDestructive = key;
   if (armedTimer !== null) window.clearTimeout(armedTimer);
   armedTimer = window.setTimeout(() => {
+    const expiredKey = armedDestructive;
     armedDestructive = null;
     armedTimer = null;
-    if (view !== 'reader') renderShell(false, false);
+    if (expiredKey === 'reset-quota' && view === 'settings') {
+      patchQuotaRowInPlace();
+    } else if (view !== 'reader') {
+      renderShell(false, false);
+    }
   }, 4000);
 }
 
@@ -1291,6 +1296,9 @@ function renderDownloadsView(): string {
               ? `<span class="dl-done-slot" title="已完成离线下载" aria-label="已完成">${icon('check', 14)}</span>`
               : `<button type="button" class="dl-slot-btn" data-action="resume-download" data-gid="${item.gallery.gid}" aria-label="继续下载" title="继续下载">${icon('play', 13)}</button>`;
 
+        const canArchiveRecover =
+          item.status === 'failed' && /509|配额|限流|降级/.test(item.error);
+
         return `<div class="download-row" data-dl-gid="${item.gallery.gid}">
           <div class="download-thumb">${cov ? `<img src="${esc(cov)}" alt="" loading="lazy" />` : ''}</div>
           <div class="download-meta">
@@ -1299,6 +1307,7 @@ function renderDownloadsView(): string {
             <div class="download-status-line">
               <span>${esc(DL_STATUS_MAP[item.status] ?? item.status)} · ${item.completed}/${item.total} 页 (${pct}%)</span>
               ${item.error ? `<span class="text-danger">${esc(item.error)}</span>` : ''}
+              ${canArchiveRecover ? `<button type="button" class="inline-recovery-btn" data-action="dl-open-archive" data-gid="${item.gallery.gid}">改下官方原包 →</button>` : ''}
             </div>
           </div>
           <div class="download-actions">
@@ -2046,12 +2055,12 @@ async function submitCloudFavUpdate(remove: boolean) {
 
 function imageQualityDesc(q: AppSettings['image_quality']): string {
   if (q === 'strict_original') {
-    return '强制拉取无损原图（温和并发防限流），遇限流暂停绝不降级成低清图';
+    return '强制拉取无损原图并温和防限流，遇限流暂停绝不降级成低清图';
   }
   if (q === 'prefer_original') {
-    return '优先拉取无损原图（温和并发防限流），单张受限时平滑回退标准图';
+    return '自动拉取无损原图并温和防限流，单张受限时平滑回退标准图';
   }
-  return '跟随 E-Hentai 账号设置（网页设为 Original 即直接出原图，否则高速省配额）';
+  return '跟随账号画质（已解锁「原始之力」自动直出原图，普通账号高速省配额）';
 }
 
 function syncQualityUiInPlace() {
@@ -2088,10 +2097,21 @@ function renderQuotaRowInner(): string {
         : q.summary || '当前按出口 IP 计额'
       : imageQuotaError || '点击右侧刷新即可查询当前出口 IP 的实时图片配额';
 
+  const resetArmed = armedDestructive === 'reset-quota';
+  const extraQuotaBtn =
+    q && isAccount && q.current > 0 && q.reset_cost_gp > 0
+      ? `<button type="button" class="btn compact ${resetArmed ? 'destructive armed' : 'plain'}" data-action="reset-quota"${imageQuotaLoading ? ' disabled' : ''}>${
+          resetArmed ? `确认花 ${q.reset_cost_gp.toLocaleString()} GP？` : 'GP 重置'
+        }</button>`
+      : q && !isAccount
+        ? `<button type="button" class="btn plain compact" data-open-external="https://e-hentai.org/home.php">网页配额</button>`
+        : '';
+
   return `<div class="cache-meter-head">
       <span class="row-title">图片配额（Image Limits）</span>
       <span class="quota-head-right">
         ${statusHtml}
+        ${extraQuotaBtn}
         <button type="button" class="btn plain compact" data-action="refresh-quota"${imageQuotaLoading ? ' disabled' : ''}>${icon('refresh', 12)}<span>${imageQuotaLoading ? '查询中' : '刷新'}</span></button>
       </span>
     </div>
@@ -2263,7 +2283,7 @@ function renderArchiveDialogBody() {
               <span class="row-title">${esc(opt.label)}</span>
               <div class="archive-option-meta">
                 ${opt.size ? `<span>${esc(opt.size)}</span>` : ''}
-                <span class="status-badge ${opt.is_free ? 'ok' : 'accent'}">${esc(opt.cost)}</span>
+                <span class="status-badge ${opt.is_free ? 'ok' : 'accent'}">${esc(opt.is_free ? '免费' : opt.cost)}</span>
               </div>
             </div>
             <button type="button" class="btn${opt.dltype === 'org' ? ' prominent' : ''}" data-archive-dltype="${esc(opt.dltype)}">${icon('download', 14)}<span>${opt.dltype === 'org' ? '下载原包' : '下载重采样'}</span></button>
@@ -3331,8 +3351,40 @@ app.addEventListener('click', async (event) => {
       }
       break;
     case 'refresh-quota':
+      clearArmedDestructive();
       void refreshImageQuota(false);
       break;
+    case 'reset-quota':
+      if (!imageQuota || imageQuota.mode !== 'account' || imageQuota.current <= 0) break;
+      if (armedDestructive !== 'reset-quota') {
+        armDestructive('reset-quota');
+        patchQuotaRowInPlace();
+        break;
+      }
+      clearArmedDestructive();
+      imageQuotaLoading = true;
+      patchQuotaRowInPlace();
+      try {
+        imageQuota = await api.resetImageQuota();
+        imageQuotaError = '';
+        showStatus(`图片配额已重置：当前 ${imageQuota.current.toLocaleString()} / ${imageQuota.limit.toLocaleString()}`);
+      } catch (e) {
+        const msg = errMsg(e);
+        imageQuotaError = msg;
+        showStatus(msg);
+      } finally {
+        imageQuotaLoading = false;
+        if (view === 'settings') patchQuotaRowInPlace();
+      }
+      break;
+    case 'dl-open-archive': {
+      const gid = Number(button.dataset.gid);
+      const item = downloads.get(gid);
+      if (item) {
+        void openArchiveModal(item.gallery.url, item.gallery.gid, item.gallery.title, null, button);
+      }
+      break;
+    }
     case 'start-browser-sync':
       button.disabled = true;
       try {
