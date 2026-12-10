@@ -27,7 +27,7 @@ import {
 } from './types';
 import './style.css';
 
-const APP_VERSION = '1.8.3';
+const APP_VERSION = '1.9.0';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -1164,7 +1164,7 @@ function renderDetailView(): string {
           <span>${d.total} 页</span>
           ${d.file_size ? `<span>${esc(d.file_size)}</span>` : ''}
           ${g.rating > 0 ? `<span class="meta-rating">${icon('star', 12)}<span>${g.rating.toFixed(2)}${d.rating_count ? ` (${esc(d.rating_count)})` : ''}</span></span>` : ''}
-          ${d.favorited_count ? `<span>收藏 ${esc(d.favorited_count)}</span>` : ''}
+          ${d.favorited_count ? `<span>收藏 ${esc(d.favorited_count.replace(/\s*times$/i, ' 次'))}</span>` : ''}
           ${g.posted ? `<span>${esc(g.posted)}</span>` : ''}
           ${g.uploader ? `<span>上传者 <button type="button" class="meta-link" data-search-tag="uploader:&quot;${esc(g.uploader)}&quot;">${esc(g.uploader)}</button></span>` : ''}
         </div>
@@ -1262,6 +1262,18 @@ const DL_STATUS_MAP: Record<string, string> = {
   queued: '排队中',
 };
 
+function renderDownloadStatusInner(item: DownloadItem, pct: number): string {
+  const canArchiveRecover =
+    item.status === 'failed' && /509|配额|限流|降级/.test(item.error);
+  return `<span class="download-status-text">${esc(DL_STATUS_MAP[item.status] ?? item.status)} · ${item.completed}/${item.total} 页 (${pct}%)</span>${
+    item.error ? `<span class="download-err-text" title="${esc(item.error)}">${esc(item.error)}</span>` : ''
+  }${
+    canArchiveRecover
+      ? `<button type="button" class="inline-recovery-btn" data-action="dl-open-archive" data-gid="${item.gallery.gid}">改下官方原包 →</button>`
+      : ''
+  }`;
+}
+
 function renderDownloadsView(): string {
   const list = [...downloads.values()].sort((a, b) => b.updated_at - a.updated_at);
   if (!list.length) {
@@ -1296,19 +1308,15 @@ function renderDownloadsView(): string {
               ? `<span class="dl-done-slot" title="已完成离线下载" aria-label="已完成">${icon('check', 14)}</span>`
               : `<button type="button" class="dl-slot-btn" data-action="resume-download" data-gid="${item.gallery.gid}" aria-label="继续下载" title="继续下载">${icon('play', 13)}</button>`;
 
-        const canArchiveRecover =
-          item.status === 'failed' && /509|配额|限流|降级/.test(item.error);
+        const fillState =
+          item.status === 'completed' ? ' done' : item.status === 'failed' ? ' danger' : '';
 
         return `<div class="download-row" data-dl-gid="${item.gallery.gid}">
           <div class="download-thumb">${cov ? `<img src="${esc(cov)}" alt="" loading="lazy" />` : ''}</div>
           <div class="download-meta">
             <div class="download-title" title="${esc(item.gallery.title)}">${esc(item.gallery.title)}</div>
-            <div class="progress-bar"><div class="progress-bar-fill${item.status === 'completed' ? ' done' : ''}" style="width:${pct}%"></div></div>
-            <div class="download-status-line">
-              <span>${esc(DL_STATUS_MAP[item.status] ?? item.status)} · ${item.completed}/${item.total} 页 (${pct}%)</span>
-              ${item.error ? `<span class="text-danger">${esc(item.error)}</span>` : ''}
-              ${canArchiveRecover ? `<button type="button" class="inline-recovery-btn" data-action="dl-open-archive" data-gid="${item.gallery.gid}">改下官方原包 →</button>` : ''}
-            </div>
+            <div class="progress-bar"><div class="progress-bar-fill${fillState}" style="width:${pct}%"></div></div>
+            <div class="download-status-line">${renderDownloadStatusInner(item, pct)}</div>
           </div>
           <div class="download-actions">
             <button type="button" class="btn prominent" data-action="read-offline" data-gid="${item.gallery.gid}"${item.completed > 0 ? '' : ' disabled'}>${icon('book', 13)}<span>阅读</span></button>
@@ -2108,7 +2116,7 @@ function renderQuotaRowInner(): string {
         : '';
 
   return `<div class="cache-meter-head">
-      <span class="row-title">图片配额（Image Limits）</span>
+      <span class="row-title">图片配额</span>
       <span class="quota-head-right">
         ${statusHtml}
         ${extraQuotaBtn}
@@ -3811,9 +3819,7 @@ async function bootstrap() {
         if (fill) fill.style.width = `${pct}%`;
         const line = row.querySelector<HTMLDivElement>('.download-status-line');
         if (line) {
-          line.innerHTML = `<span>${esc(DL_STATUS_MAP[item.status] ?? item.status)} · ${item.completed}/${item.total} 页 (${pct}%)</span>${
-            item.error ? `<span class="text-danger">${esc(item.error)}</span>` : ''
-          }`;
+          line.innerHTML = renderDownloadStatusInner(item, pct);
         }
         return;
       }

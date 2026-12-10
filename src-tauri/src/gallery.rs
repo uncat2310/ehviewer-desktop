@@ -1316,16 +1316,23 @@ pub fn parse_archiver_download_url(base: &Url, source: &str) -> Result<Url, Stri
     Ok(url)
 }
 
+fn nl_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"return\s+nl\('([^']+)'\)"#).expect("nl regex"))
+}
+
+fn origin_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"href="([^"]+fullimg[^"]*)""#).expect("origin regex"))
+}
+
 pub fn parse_image_page(base: &Url, source: &str) -> Result<ImagePageInfo, String> {
     static RE_SHOWKEY: OnceLock<Regex> = OnceLock::new();
-    static RE_NL: OnceLock<Regex> = OnceLock::new();
-    static RE_ORIGIN: OnceLock<Regex> = OnceLock::new();
 
-    let showkey_re =
-        RE_SHOWKEY.get_or_init(|| Regex::new(r#"var\s+showkey\s*=\s*"([0-9a-zA-Z_-]+)""#).unwrap());
-    let nl_re = RE_NL.get_or_init(|| Regex::new(r#"return\s+nl\('([^']+)'\)"#).unwrap());
-    let origin_re =
-        RE_ORIGIN.get_or_init(|| Regex::new(r#"href="([^"]+fullimg[^"]*)""#).unwrap());
+    let showkey_re = RE_SHOWKEY
+        .get_or_init(|| Regex::new(r#"var\s+showkey\s*=\s*"([0-9a-zA-Z_-]+)""#).expect("showkey regex"));
+    let nl_re = nl_regex();
+    let origin_re = origin_regex();
 
     let document = Html::parse_document(source);
     let root = document.root_element();
@@ -1365,13 +1372,10 @@ pub fn parse_image_page(base: &Url, source: &str) -> Result<ImagePageInfo, Strin
 
 pub fn parse_showpage_api(base: &Url, json_text: &str) -> Result<ImagePageInfo, String> {
     static RE_IMG: OnceLock<Regex> = OnceLock::new();
-    static RE_NL: OnceLock<Regex> = OnceLock::new();
-    static RE_ORIGIN: OnceLock<Regex> = OnceLock::new();
 
-    let img_re = RE_IMG.get_or_init(|| Regex::new(r#"<img[^>]*src="([^"]+)""#).unwrap());
-    let nl_re = RE_NL.get_or_init(|| Regex::new(r#"return\s+nl\('([^']+)'\)"#).unwrap());
-    let origin_re =
-        RE_ORIGIN.get_or_init(|| Regex::new(r#"href="([^"]+fullimg[^"]*)""#).unwrap());
+    let img_re = RE_IMG.get_or_init(|| Regex::new(r#"<img[^>]*src="([^"]+)""#).expect("img regex"));
+    let nl_re = nl_regex();
+    let origin_re = origin_regex();
 
     let val: serde_json::Value =
         serde_json::from_str(json_text).map_err(|_| "showpage API 返回格式无效")?;
