@@ -1,6 +1,7 @@
 package org.ehviewer.mobile
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -21,5 +22,14 @@ class ReaderPageWindowTest {
         val pages = readerPageOrder(1, 9, 2, 10, false)
         assertEquals((1..9).toList(), pages)
         assertTrue(pages.all { it in 1..9 })
+    }
+
+    @Test fun transientPrefetchErrorsAutoRetryWhilePermanentErrorsDoNot() {
+        assertTrue(shouldAutoRetryPrefetch("连接超时，请重试或检查代理。", attempts = 0, nowMs = 5_000L, nextRetryAtMs = 4_000L, urgent = false))
+        assertFalse(shouldAutoRetryPrefetch("连接超时，请重试或检查代理。", attempts = 0, nowMs = 3_000L, nextRetryAtMs = 4_000L, urgent = false))
+        assertTrue(shouldAutoRetryPrefetch("连接超时，请重试或检查代理。", attempts = 2, nowMs = 3_000L, nextRetryAtMs = 4_000L, urgent = true))
+        assertFalse(shouldAutoRetryPrefetch("连接超时，请重试或检查代理。", attempts = 3, nowMs = 10_000L, nextRetryAtMs = 4_000L, urgent = true))
+        assertFalse(shouldAutoRetryPrefetch("图片配额已用完，请等待恢复。", attempts = 0, nowMs = 10_000L, nextRetryAtMs = 0L, urgent = true))
+        assertFalse(shouldAutoRetryPrefetch("这一页尚未下载。联网后可继续下载。", attempts = 0, nowMs = 10_000L, nextRetryAtMs = 0L, urgent = true))
     }
 }

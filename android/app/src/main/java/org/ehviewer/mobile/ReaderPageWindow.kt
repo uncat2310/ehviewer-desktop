@@ -2,6 +2,7 @@ package org.ehviewer.mobile
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -12,6 +13,7 @@ import coil.size.Scale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -55,6 +57,21 @@ internal fun readerPageOrder(page: Int, total: Int, stride: Int, ahead: Int, bac
     }
 }
 
+internal fun shouldAutoRetryPrefetch(
+    errorMessage: String?,
+    attempts: Int,
+    nowMs: Long,
+    nextRetryAtMs: Long,
+    urgent: Boolean
+): Boolean {
+    if (errorMessage.isNullOrBlank()) return false
+    if ("配额" in errorMessage || "原图链接" in errorMessage || "尚未下载" in errorMessage || "登录" in errorMessage) {
+        return false
+    }
+    if (urgent) return attempts < 3
+    return attempts < 2 && nowMs >= nextRetryAtMs
+}
+
 /** Lifecycle and priority of each image are independent of its page composition. */
 internal class ReaderPageWindow(
     private val context: Context,
@@ -69,26 +86,31 @@ internal class ReaderPageWindow(
         var transfer: Job? = null
         var decode: Job? = null
         var mounted: Int = 0
+        var autoRetries: Int = 0
+        var nextRetryAt: Long = 0L
     }
 
     private val pages = mutableMapOf<Int, Slot>()
     private val decodeSlots = Semaphore(3)
     private val _readyCount = mutableIntStateOf(0)
     val readyCount: State<Int> = _readyCount
-    private var ordered = emptyList<Int>()
-    private var visible = emptySet<Int>()
-    private var retained = emptySet<Int>()
+    private var ordered = listOf(request.start)
+    private var visible = setOf(request.start)
+    private var retained = (maxOf(1, request.start - 2)..minOf(request.gallery.pages, request.start + 6)).toSet()
     private var near = emptySet<Int>()
     private var size: PageDecodeSize? = null
     private var indexWarmJob: Job? = null
+    private var retryPumpJob: Job? = null
 
     fun observe(number: Int): State<Load<PageFile>> = slot(number).state
 
     fun mount(number: Int) {
         slot(number).mounted++
-        if (number in visible || quality == PictureQuality.Standard || request.offline) {
+        if (number in visible) {
             present(number)
         } else {
+            // Let pump() schedule offscreen pages in strict priority order so page 1 primes showKey cleanly
+            // without a 6-way cold burst dropping page 3.
             pump()
         }
     }
@@ -100,7 +122,8 @@ internal class ReaderPageWindow(
     }
 
     fun present(number: Int) {
-        if (slot(number).state.value.error == null) load(number)
+        val item = slot(number)
+        if (item.state.value.error == null) load(number)
     }
 
     fun update(number: Int, stride: Int, distance: Int, backwards: Boolean, spec: PageDecodeSize) {
@@ -121,14 +144,18 @@ internal class ReaderPageWindow(
         pages.toList().forEach { (id, slot) ->
             if (id !in retained && slot.mounted == 0) {
                 forget(id, slot)
-            } else if (id !in near && slot.decode != null) {
+            } else if (id !in near && id !in visible && slot.decode != null) {
                 slot.decode?.cancel()
                 slot.decode = null
             }
         }
         visible.forEach {
-            if (it in newlyVisible && slot(it).state.value.error != null) slot(it).state.value = Load(busy = true)
+            val s = slot(it)
+            if (it in newlyVisible && s.state.value.error != null) {
+                s.state.value = Load(busy = true)
+            }
             present(it)
+            warm(it)
         }
         if (!request.offline) {
             indexWarmJob?.cancel()
@@ -144,6 +171,8 @@ internal class ReaderPageWindow(
         slot.transfer = null
         slot.decode?.cancel()
         slot.decode = null
+        slot.autoRetries = 0
+        slot.nextRetryAt = 0L
         slot.state.value = if (reload) Load(slot.state.value.value, busy = true) else Load(busy = true)
         load(number, reload)
     }
@@ -159,6 +188,8 @@ internal class ReaderPageWindow(
     fun dispose() {
         indexWarmJob?.cancel()
         indexWarmJob = null
+        retryPumpJob?.cancel()
+        retryPumpJob = null
         ordered = emptyList()
         visible = emptySet()
         near = emptySet()
@@ -178,20 +209,57 @@ internal class ReaderPageWindow(
     }
 
     private fun pump() {
-        val limit = when {
+        val visibleStillLoading = !request.offline && visible.any { id ->
+            val s = pages[id]
+            s != null && s.state.value.value == null && s.transfer?.isActive == true
+        }
+        val baseLimit = when {
             request.offline || quality == PictureQuality.Standard -> 5
             quality == PictureQuality.Preferred -> 2
             else -> 1
         }
+        // While the currently visible page is still priming on cold open, keep background concurrency gentle
+        // so E-Hentai never drops page 2/3 to burst throttling; once visible finishes, fan out to full speed.
+        val limit = if (visibleStillLoading) minOf(baseLimit, 2) else baseLimit
         val activeBackground = pages.count { (number, slot) ->
             number !in visible && slot.transfer?.isActive == true
         }
-        val available = limit - activeBackground
-        for (number in ordered.filterNot(visible::contains)) warm(number)
-        ordered.asSequence().filterNot(visible::contains).filter { number ->
+        var available = (limit - activeBackground).coerceAtLeast(0)
+        val now = SystemClock.elapsedRealtime()
+        val immediateNext = ordered.filterNot(visible::contains).take(2).toSet()
+        var earliestRetryDelay = Long.MAX_VALUE
+
+        for (number in ordered.filterNot(visible::contains)) {
+            warm(number)
+            if (available <= 0) continue
             val state = slot(number)
-            state.transfer?.isActive != true && state.state.value.value == null && state.state.value.error == null
-        }.take(available.coerceAtLeast(0)).forEach { load(it) }
+            if (state.transfer?.isActive == true || state.state.value.value != null) continue
+            val err = state.state.value.error
+            if (err == null) {
+                available--
+                load(number)
+            } else {
+                val urgent = number in immediateNext
+                if (shouldAutoRetryPrefetch(err, state.autoRetries, now, state.nextRetryAt, urgent)) {
+                    state.autoRetries++
+                    state.state.value = Load(busy = true)
+                    available--
+                    load(number)
+                } else if (state.autoRetries < 2 && state.nextRetryAt > now &&
+                    shouldAutoRetryPrefetch(err, state.autoRetries, state.nextRetryAt, state.nextRetryAt, urgent = false)
+                ) {
+                    earliestRetryDelay = minOf(earliestRetryDelay, state.nextRetryAt - now)
+                }
+            }
+        }
+
+        if (earliestRetryDelay < Long.MAX_VALUE && retryPumpJob?.isActive != true) {
+            retryPumpJob = scope.launch {
+                delay(earliestRetryDelay.coerceIn(300L, 4_000L))
+                retryPumpJob = null
+                pump()
+            }
+        }
     }
 
     private fun load(number: Int, reload: Boolean = false) {
@@ -199,7 +267,7 @@ internal class ReaderPageWindow(
         if (item.transfer?.isActive == true || (!reload && item.state.value.value != null)) return
         val needsAspect = size?.scrolling == true
         item.transfer = scope.launch {
-            item.state.value = readerResult {
+            val outcome = readerResult {
                 val file = repository.page(request.gallery, number, quality, request.offline, reload)
                 val aspect = if (needsAspect) {
                     withContext(Dispatchers.IO) {
@@ -211,7 +279,19 @@ internal class ReaderPageWindow(
                     }
                 } else 0.72f
                 PageFile(file, aspect, file.lastModified())
-            }.fold({ Load(it) }, { error -> Load(item.state.value.value, error = error.userMessage()) })
+            }
+            item.state.value = outcome.fold(
+                onSuccess = {
+                    item.autoRetries = 0
+                    item.nextRetryAt = 0L
+                    Load(it)
+                },
+                onFailure = { error ->
+                    val backoffMs = if (item.autoRetries == 0) 1_200L else 3_000L
+                    item.nextRetryAt = SystemClock.elapsedRealtime() + backoffMs
+                    Load(item.state.value.value, error = error.userMessage())
+                }
+            )
             item.transfer = null
             recount()
             if (number in near || number in visible) warm(number)

@@ -572,32 +572,45 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
 
             if (previews.isNotEmpty() && (state.overview > 0 || previews.last().page < gallery.pages)) {
                 item(key = "preview-nav", span = { GridItemSpan(maxLineSpan) }) {
-                    Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(999.dp),
                             color = colors.surfaceContainerLowest,
-                            border = BorderStroke(0.75.dp, extra.cardBorder)
+                            border = BorderStroke(0.5.dp, extra.cardBorder)
                         ) {
                             Row(
-                                Modifier.padding(horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 GlyphButton(
                                     Icons.AutoMirrored.Outlined.NavigateBefore,
                                     "上一组预览",
                                     { vm.loadDetail(state.overview - 1) },
-                                    state.overview > 0 && !state.detail.busy
+                                    state.overview > 0 && !state.detail.busy,
+                                    size = 38.dp
                                 )
-                                Text(
-                                    "第 ${previews.first().page}–${previews.last().page} 页",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                                    modifier = Modifier.padding(horizontal = 10.dp)
-                                )
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(colors.primaryContainer.copy(alpha = 0.72f))
+                                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                                ) {
+                                    Text(
+                                        "第 ${previews.first().page}–${previews.last().page} 页",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = colors.primary
+                                    )
+                                }
                                 GlyphButton(
                                     Icons.AutoMirrored.Outlined.NavigateNext,
                                     "下一组预览",
                                     { vm.loadDetail(state.overview + 1) },
-                                    previews.last().page < gallery.pages && !state.detail.busy
+                                    previews.last().page < gallery.pages && !state.detail.busy,
+                                    size = 38.dp
                                 )
                             }
                         }

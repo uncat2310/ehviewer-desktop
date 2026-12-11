@@ -265,7 +265,7 @@ fun ReaderScreen(
                     }
                 }
                 LaunchedEffect(pager) {
-                    snapshotFlow { pager.settledPage }.collect { index ->
+                    snapshotFlow { pager.currentPage }.collect { index ->
                         val first = index * stride + 1
                         if (current !in first until (first + stride)) onVisible(first)
                     }

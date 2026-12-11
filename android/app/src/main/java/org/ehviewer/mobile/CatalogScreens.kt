@@ -71,7 +71,6 @@ import androidx.compose.material.icons.outlined.FirstPage
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -1317,42 +1316,96 @@ private fun CatalogFooter(state: BrowseState, vm: ReaderViewModel, cloud: Boolea
         return
     }
     var jump by rememberSaveable { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val extra = LocalEhColors.current
+    val haptic = LocalHapticFeedback.current
+    val busy = state.result.busy
     Column(
-        Modifier.fillMaxWidth().padding(top = 6.dp),
+        Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-            border = BorderStroke(0.5.dp, LocalEhColors.current.cardBorder)
+            shape = RoundedCornerShape(999.dp),
+            color = colors.surfaceContainerLowest,
+            border = BorderStroke(0.5.dp, extra.cardBorder)
         ) {
             Row(
-                Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                GlyphButton(Icons.Outlined.FirstPage, "首页", { vm.moveCatalog(cloud, "first") }, state.index != 1 && !state.result.busy)
-                GlyphButton(Icons.AutoMirrored.Outlined.NavigateBefore, "上一页", { vm.moveCatalog(cloud, "previous") }, data.previous != null && !state.result.busy)
-                TextButton(onClick = { jump = true }, enabled = !state.result.busy) {
-                    Text(
-                        if (state.index > 0) "第 ${state.index} 页" else "尾页",
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontFeatureSettings = "tnum"
+                PagerCircleButton(
+                    icon = Icons.Outlined.FirstPage,
+                    label = "首页",
+                    enabled = state.index != 1 && !busy,
+                    emphasized = false,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        vm.moveCatalog(cloud, "first")
+                    }
+                )
+                PagerCircleButton(
+                    icon = Icons.AutoMirrored.Outlined.NavigateBefore,
+                    label = "上一页",
+                    enabled = data.previous != null && !busy,
+                    emphasized = true,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        vm.moveCatalog(cloud, "previous")
+                    }
+                )
+                Surface(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        jump = true
+                    },
+                    enabled = !busy,
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.primaryContainer.copy(alpha = 0.72f),
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                ) {
+                    Box(
+                        Modifier.height(36.dp).padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            if (state.index > 0) "第 ${state.index} 页" else "尾页",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = colors.primary
                         )
-                    )
+                    }
                 }
-                GlyphButton(Icons.AutoMirrored.Outlined.NavigateNext, "下一页", { vm.moveCatalog(cloud, "next") }, data.next != null && !state.result.busy)
-                GlyphButton(Icons.AutoMirrored.Outlined.LastPage, "尾页", { vm.moveCatalog(cloud, "last") }, data.last != null && !state.result.busy)
-                GlyphButton(Icons.Outlined.Refresh, "刷新列表", { vm.updateCatalog(state.request, fresh = true) }, !state.result.busy)
+                PagerCircleButton(
+                    icon = Icons.AutoMirrored.Outlined.NavigateNext,
+                    label = "下一页",
+                    enabled = data.next != null && !busy,
+                    emphasized = true,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        vm.moveCatalog(cloud, "next")
+                    }
+                )
+                PagerCircleButton(
+                    icon = Icons.AutoMirrored.Outlined.LastPage,
+                    label = "尾页",
+                    enabled = data.last != null && !busy,
+                    emphasized = false,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        vm.moveCatalog(cloud, "last")
+                    }
+                )
             }
         }
         if (data.resultCount.isNotBlank()) {
             Text(
                 data.resultCount,
                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = colors.onSurfaceVariant.copy(alpha = 0.78f)
             )
         }
     }
@@ -1361,6 +1414,38 @@ private fun CatalogFooter(state: BrowseState, vm: ReaderViewModel, cloud: Boolea
             jump = false
             vm.jumpCatalog(cloud, it)
         }
+    }
+}
+
+@Composable
+private fun PagerCircleButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    emphasized: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val size = if (emphasized) 38.dp else 34.dp
+    val bg = when {
+        emphasized && enabled -> colors.surfaceContainer
+        else -> Color.Transparent
+    }
+    val tint = when {
+        !enabled -> colors.onSurface.copy(alpha = 0.26f)
+        emphasized -> colors.onSurface
+        else -> colors.onSurfaceVariant
+    }
+    Box(
+        Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(bg)
+            .clickable(enabled = enabled, onClickLabel = label, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(if (emphasized) 21.dp else 18.dp))
     }
 }
 

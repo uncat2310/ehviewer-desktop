@@ -7,7 +7,9 @@ import android.util.LruCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.HttpUrl
@@ -38,6 +40,8 @@ class GalleryRepository(
     private val sheetLocks = List(24) { Mutex() }
     private val detailLocks = List(24) { Mutex() }
     private val routeLocks = List(16) { Mutex() }
+    // Pace E-Hentai showpage JSON API calls so multi-page prefetch bursts never trip anti-flood limits.
+    private val showPageGate = Semaphore(2)
     private val details = LruCache<String, TimedDetail>(36)
     private val routes = LruCache<String, RouteKey>(24)
     private val pageMeta = LruCache<String, TimedPage>(160)
@@ -358,7 +362,9 @@ class GalleryRepository(
         }
         val saved = routes.get(route)
         if (saved?.value != null && saved.retryAt <= now) {
-            val data = readerResult { network.showPage(url, gallery, number, saved.value, session) }
+            val data = showPageGate.withPermit {
+                readerResult { network.showPage(url, gallery, number, saved.value, session) }
+            }
             data.getOrNull()?.let { resolved ->
                 pageMeta.put(metaKey, TimedPage(resolved, SystemClock.elapsedRealtime() + 480_000L))
                 return resolved
