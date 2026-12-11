@@ -2,8 +2,10 @@ package org.ehviewer.mobile
 
 import android.animation.ValueAnimator
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -25,16 +27,20 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -101,6 +107,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
         if (savedInstanceState == null) route(intent)
         setContent { ReaderRoot(this, viewModel()) }
     }
@@ -194,7 +212,14 @@ private fun ReaderRoot(activity: MainActivity, vm: ReaderViewModel) {
                     containerColor = MaterialTheme.colorScheme.background,
                     snackbarHost = { SnackbarHost(snackbars) }
                 ) { padding ->
-                    DetailsScreen(requireNotNull(detail), vm, Modifier.padding(padding).clipToBounds())
+                    DetailsScreen(
+                        requireNotNull(detail),
+                        vm,
+                        Modifier
+                            .padding(padding)
+                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                            .clipToBounds()
+                    )
                 }
                 login -> LoginScreen(vm, Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
                 else -> BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -211,11 +236,17 @@ private fun ReaderRoot(activity: MainActivity, vm: ReaderViewModel) {
                         unselectedTextColor = colors.onSurfaceVariant
                     )
 
-                    Row(Modifier.fillMaxSize()) {
+                    Row(
+                        Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                    ) {
                         if (expanded) {
                             NavigationRail(
                                 containerColor = colors.surfaceContainerLowest,
-                                modifier = Modifier.statusBarsPadding()
+                                modifier = Modifier.windowInsetsPadding(
+                                    WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)
+                                )
                             ) {
                                 for (destination in Section.entries) {
                                     val selected = destination == section

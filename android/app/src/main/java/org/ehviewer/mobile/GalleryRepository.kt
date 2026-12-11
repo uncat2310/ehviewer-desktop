@@ -506,7 +506,6 @@ class GalleryRepository(
         }
         val saved = favoriteOptions(gallery)
         if (saved.selected != slot) throw ReaderFailure("站点未确认收藏更新，请重试。")
-        clearCatalogCache()
     }
 
     suspend fun quota(): ImageQuota {
@@ -592,7 +591,10 @@ class GalleryRepository(
     }
 
     fun cacheSize(): Long = synchronized(diskLock) {
-        listOf(metadata, snapshots, pictures).sumOf { dir -> dir.listFiles().orEmpty().sumOf(File::length) }
+        val covers = File(context.cacheDir, "coil_covers")
+        listOf(metadata, snapshots, pictures, covers).sumOf { dir ->
+            dir.walkTopDown().filter(File::isFile).sumOf(File::length)
+        }
     }
 
     fun clearCatalogCache() = synchronized(diskLock) {

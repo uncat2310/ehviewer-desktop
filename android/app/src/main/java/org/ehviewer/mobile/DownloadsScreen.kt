@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -79,7 +78,7 @@ fun DownloadsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
     }
     val subtitle = if (list.isEmpty()) null else "下载中 $activeCount · 已完成 $doneCount · 共 ${list.size} 项"
 
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().topSafePadding()) {
         ScreenTitle("下载", subtitle = subtitle, showDivider = true)
         if (list.isEmpty()) {
             Box(

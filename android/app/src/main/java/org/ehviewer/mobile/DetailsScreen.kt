@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -59,6 +61,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -607,13 +610,16 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
     when (modal) {
         "archive" -> {
             val value = archive.value
+            val archiveSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
             ModalBottomSheet(
                 onDismissRequest = { modal = "" },
+                sheetState = archiveSheetState,
                 containerColor = colors.surfaceContainerLow
             ) {
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
                         .padding(horizontal = 20.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -721,91 +727,152 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
             val options = folderOptions.value
             var slot by rememberSaveable(options?.selected) { mutableIntStateOf(options?.selected ?: 0) }
             var note by rememberSaveable(options?.note) { mutableStateOf(options?.note.orEmpty()) }
+            var showNote by rememberSaveable(options?.note) { mutableStateOf(options?.note?.isNotBlank() == true) }
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
             ModalBottomSheet(
                 onDismissRequest = { modal = "" },
+                sheetState = sheetState,
                 containerColor = colors.surfaceContainerLow
             ) {
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .imePadding()
+                        .navigationBarsPadding()
                 ) {
-                    Text("云端收藏", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        gallery.title,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (folderOptions.busy) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 18.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                            Gap(10.dp)
-                            Text("正在加载云端收藏夹…", style = MaterialTheme.typography.bodyMedium)
+                    // Fixed Sheet Header
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text("云端收藏", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            gallery.title,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    // Scrollable Middle Area (fits all 10 folders on one screen without scrolling on modern phones)
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (folderOptions.busy) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 22.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                                Gap(10.dp)
+                                Text("正在加载云端收藏夹…", style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
-                    }
-                    if (folderOptions.error != null) {
-                        Text(folderOptions.error.orEmpty(), color = colors.error, style = MaterialTheme.typography.bodyMedium)
-                    }
-                    if (options != null) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            options.folders.chunked(2).forEach { pair ->
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    pair.forEach { folder ->
-                                        val active = slot == folder.slot
-                                        Surface(
-                                            onClick = { slot = folder.slot },
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = if (active) colors.primaryContainer.copy(alpha = 0.72f) else colors.surfaceContainerLowest,
-                                            border = BorderStroke(
-                                                width = if (active) 1.25.dp else 0.75.dp,
-                                                color = if (active) colors.primary else extra.cardBorder
-                                            ),
-                                            modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                                        ) {
-                                            Row(
-                                                Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        if (folderOptions.error != null) {
+                            Text(
+                                folderOptions.error.orEmpty(),
+                                color = colors.error,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(bottom = 12.dp)
+                            )
+                        }
+                        if (options != null) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                options.folders.chunked(2).forEach { pair ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        pair.forEach { folder ->
+                                            val active = slot == folder.slot
+                                            Surface(
+                                                onClick = { slot = folder.slot },
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (active) colors.primaryContainer.copy(alpha = 0.72f) else colors.surfaceContainerLowest,
+                                                border = BorderStroke(
+                                                    width = if (active) 1.25.dp else 0.75.dp,
+                                                    color = if (active) colors.primary else extra.cardBorder
+                                                ),
+                                                modifier = Modifier.weight(1f).heightIn(min = 40.dp)
                                             ) {
-                                                CategoryDot(favoriteSlotColor(folder.slot), 8.dp)
-                                                Text(
-                                                    folder.label,
-                                                    style = MaterialTheme.typography.labelLarge.copy(
-                                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
-                                                    ),
-                                                    color = if (active) colors.primary else colors.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                                if (active) {
-                                                    Icon(Icons.Outlined.Check, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                                                Row(
+                                                    Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                                ) {
+                                                    CategoryDot(favoriteSlotColor(folder.slot), 8.dp)
+                                                    Text(
+                                                        folder.label,
+                                                        style = MaterialTheme.typography.labelLarge.copy(
+                                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                                                        ),
+                                                        color = if (active) colors.primary else colors.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    if (active) {
+                                                        Icon(Icons.Outlined.Check, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                                                    }
                                                 }
                                             }
                                         }
+                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                                     }
-                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                                 }
                             }
+
+                            if (showNote) {
+                                OutlinedTextField(
+                                    value = note,
+                                    onValueChange = { note = it.take(200) },
+                                    label = { Text("备注（最多 200 字）") },
+                                    supportingText = { Text("${note.length} / 200") },
+                                    shape = RoundedCornerShape(12.dp),
+                                    singleLine = false,
+                                    maxLines = 3,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { showNote = true }
+                                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        "添加备注（可选）",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.onSurfaceVariant
+                                    )
+                                    Icon(
+                                        Icons.Outlined.ExpandMore,
+                                        contentDescription = "展开备注输入框",
+                                        tint = colors.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
                         }
-                        OutlinedTextField(
-                            value = note,
-                            onValueChange = { note = it.take(200) },
-                            label = { Text("备注（可选，最多 200 字）") },
-                            supportingText = { Text("${note.length} / 200") },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                    }
+
+                    // Pinned Bottom Action Bar: Always visible at thumb reach without ever scrolling
+                    if (options != null) {
+                        HorizontalDivider(thickness = 0.5.dp, color = extra.hairline)
                         Row(
-                            Modifier.fillMaxWidth(),
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -815,32 +882,33 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                                         modal = ""
                                         vm.runTask("已移出云端收藏") {
                                             vm.app.repository.updateFavorite(gallery, null, "")
-                                            vm.invalidateCatalog()
+                                            vm.invalidateCloudCatalog()
                                         }
                                     },
                                     shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, colors.error.copy(alpha = 0.45f))
+                                    border = BorderStroke(1.dp, colors.error.copy(alpha = 0.45f)),
+                                    modifier = Modifier.height(46.dp)
                                 ) {
                                     Text("移出云端", color = colors.error)
                                 }
                             }
-                            Spacer(Modifier.weight(1f))
-                            TextButton(onClick = { modal = "" }) { Text("取消") }
                             Button(
                                 onClick = {
                                     modal = ""
                                     vm.runTask("云端收藏已保存") {
                                         vm.app.repository.updateFavorite(gallery, slot, note)
-                                        vm.invalidateCatalog()
+                                        vm.invalidateCloudCatalog()
                                     }
                                 },
-                                shape = RoundedCornerShape(12.dp)
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).height(46.dp)
                             ) {
-                                Text(if (options.selected != null) "更新收藏" else "保存收藏")
+                                Text(if (options.selected != null) "更新云端收藏" else "保存至云端收藏")
                             }
                         }
+                    } else {
+                        Spacer(Modifier.height(10.dp))
                     }
-                    Spacer(Modifier.height(10.dp))
                 }
             }
         }

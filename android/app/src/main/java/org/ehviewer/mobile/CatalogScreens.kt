@@ -26,17 +26,21 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
@@ -103,8 +107,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -238,176 +245,210 @@ fun BrowseScreen(
     }
 
     val headerHeightDp = with(density) { headerHeightPx.toDp() }
+    val topSafeInset = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+        .only(WindowInsetsSides.Top).asPaddingValues().calculateTopPadding()
+    val collapseFraction = (-headerOffsetPx / headerHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
     val pullState = rememberPullToRefreshState()
 
-    Column(Modifier.fillMaxSize()) {
-        // Solid status bar cap so scrolling covers never collide with system clock/battery icons
-        Spacer(
-            Modifier
-                .fillMaxWidth()
-                .windowInsetsTopHeight(WindowInsets.statusBars)
-                .zIndex(4f)
-                .background(colors.background)
-        )
-
-        Box(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .clipToBounds()
-                .nestedScroll(nestedScroll)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .nestedScroll(nestedScroll)
+    ) {
+        // Content Layer: Full-bleed gallery grid scrolling smoothly behind the unified punch-hole header & floating dock
+        PullToRefreshBox(
+            isRefreshing = state.pullRefreshing,
+            onRefresh = { vm.updateCatalog(state.request, fresh = true, fromPull = true) },
+            state = pullState,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullState,
+                    isRefreshing = state.pullRefreshing,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = topSafeInset + (headerHeightDp + with(density) { headerOffsetPx.toDp() }).coerceAtLeast(4.dp))
+                )
+            },
+            modifier = Modifier.fillMaxSize().clipToBounds()
         ) {
-            // Content Layer: Full-bleed gallery grid scrolling smoothly under collapsing header & floating dock
-            PullToRefreshBox(
-                isRefreshing = state.pullRefreshing,
-                onRefresh = { vm.updateCatalog(state.request, fresh = true, fromPull = true) },
-                state = pullState,
-                indicator = {
-                    PullToRefreshDefaults.Indicator(
-                        state = pullState,
-                        isRefreshing = state.pullRefreshing,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = (headerHeightDp + with(density) { headerOffsetPx.toDp() }).coerceAtLeast(4.dp))
-                    )
+            GalleryGrid(
+                grid = gridState,
+                compact = prefs.compactCatalog,
+                topPad = 0.dp,
+                bottomPad = bottomPad,
+                loadingEmpty = state.result.value == null && state.result.busy,
+                pageFor = { entries[it.key]?.page ?: 0 },
+                top = {
+                    item(key = "header-spacer", span = { GridItemSpan(maxLineSpan) }) {
+                        Spacer(Modifier.height(topSafeInset + headerHeightDp + 2.dp))
+                    }
+                    if (go != null && state.request.channel == Channel.Latest && state.request.query.isEmpty()) {
+                        full("resume") {
+                            CompactResumePill(go) { vm.openReader(go.gallery, go.page) }
+                        }
+                    }
                 },
-                modifier = Modifier.fillMaxSize().clipToBounds()
-            ) {
-                GalleryGrid(
-                    grid = gridState,
-                    compact = prefs.compactCatalog,
-                    topPad = 0.dp,
-                    bottomPad = bottomPad,
-                    loadingEmpty = state.result.value == null && state.result.busy,
-                    pageFor = { entries[it.key]?.page ?: 0 },
-                    top = {
-                        item(key = "header-spacer", span = { GridItemSpan(maxLineSpan) }) {
-                            Spacer(Modifier.height(headerHeightDp + 2.dp))
-                        }
-                        if (go != null && state.request.channel == Channel.Latest && state.request.query.isEmpty()) {
-                            full("resume") {
-                                CompactResumePill(go) { vm.openReader(go.gallery, go.page) }
-                            }
-                        }
-                    },
-                    items = state.result.value?.galleries.orEmpty(),
-                    onOpen = vm::showDetail,
-                    footer = {
-                        full("browse-footer") {
-                            CatalogFooter(state, vm, false)
-                            if (state.result.error != null &&
-                                (state.request.site == Site.Private || state.request.channel == Channel.Watched)
+                items = state.result.value?.galleries.orEmpty(),
+                onOpen = vm::showDetail,
+                footer = {
+                    full("browse-footer") {
+                        CatalogFooter(state, vm, false)
+                        if (state.result.error != null &&
+                            (state.request.site == Site.Private || state.request.channel == Channel.Watched)
+                        ) {
+                            OutlinedButton(
+                                onClick = { vm.navigate(Section.Settings) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp)
                             ) {
-                                OutlinedButton(
-                                    onClick = { vm.navigate(Section.Settings) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Text(if (state.request.channel == Channel.Watched) "前往登录账号" else "检查里站会话与代理")
-                                }
+                                Text(if (state.request.channel == Channel.Watched) "前往登录账号" else "检查里站会话与代理")
                             }
                         }
                     }
-                )
-            }
+                }
+            )
+        }
 
-            // Collapsible Apple Functional Header Layer (glides 1:1 with finger on scroll)
+        // Collapsible Apple Functional Header Layer: starts seamlessly right below the punch-hole safe area
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(top = topSafeInset)
+                .zIndex(2f)
+                .onSizeChanged {
+                    if (it.height > 0) {
+                        headerHeightPx = it.height.toFloat()
+                        headerOffsetPx = headerOffsetPx.coerceIn(-headerHeightPx, 0f)
+                    }
+                }
+                .graphicsLayer {
+                    translationY = headerOffsetPx
+                    alpha = (1f - collapseFraction * 1.15f).coerceIn(0f, 1f)
+                }
+                .background(extra.glassSurface)
+        ) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .zIndex(2f)
-                    .onSizeChanged { if (it.height > 0) headerHeightPx = it.height.toFloat() }
-                    .graphicsLayer { translationY = headerOffsetPx }
-                    .background(extra.glassSurface)
+                    .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    // Row 1: Mathematically centered Site Toggle with symmetrical left brand mark & right filter icon
-                    Box(Modifier.fillMaxWidth().height(38.dp)) {
-                        Image(
-                            painter = painterResource(R.drawable.ic_brand_cat),
-                            contentDescription = "CatViewer",
-                            modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                        )
-                        SegmentedControl(
-                            items = Site.entries,
-                            selected = prefs.site,
-                            label = Site::label,
-                            onSelect = { site ->
-                                headerOffsetPx = 0f
-                                vm.setSite(site)
-                            },
-                            icon = { if (it == Site.Private) Icons.Outlined.Lock else null },
-                            height = 34.dp,
-                            cornerRadius = 10.dp,
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .width(168.dp)
-                        )
-                        FilterIconAction(
-                            activeCount = activeFilterCount,
-                            onClick = { filters = true },
-                            modifier = Modifier.align(Alignment.CenterEnd)
-                        )
-                    }
-
-                    // Row 2: Slim 38dp Apple Search Pill
-                    AppleSearchPill(
-                        query = state.request.query,
-                        placeholder = "搜索标题、标签或粘贴链接",
-                        onSubmit = { vm.search(it) },
-                        modifier = Modifier.fillMaxWidth()
+                // Row 1: Mathematically centered Site Toggle aligned directly beneath the centered punch-hole
+                Box(Modifier.fillMaxWidth().height(38.dp)) {
+                    Image(
+                        painter = painterResource(R.drawable.ic_brand_cat),
+                        contentDescription = "CatViewer",
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(9.dp))
                     )
-
-                    // Row 3: Spring-animated Apple Channel Segmented Control (100% responsive!)
                     SegmentedControl(
-                        items = browseChannels,
-                        selected = state.request.channel,
-                        label = Channel::label,
-                        onSelect = { ch ->
+                        items = Site.entries,
+                        selected = prefs.site,
+                        label = Site::label,
+                        onSelect = { site ->
                             headerOffsetPx = 0f
-                            vm.channel(ch)
+                            vm.setSite(site)
                         },
+                        icon = { if (it == Site.Private) Icons.Outlined.Lock else null },
                         height = 34.dp,
                         cornerRadius = 10.dp,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .width(168.dp)
+                    )
+                    FilterIconAction(
+                        activeCount = activeFilterCount,
+                        onClick = { filters = true },
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                    )
+                }
+
+                // Row 2: Slim 38dp Apple Search Pill
+                AppleSearchPill(
+                    query = state.request.query,
+                    placeholder = "搜索标题、标签或粘贴链接",
+                    onSubmit = { vm.search(it) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // Row 3: Spring-animated Apple Channel Segmented Control
+                SegmentedControl(
+                    items = browseChannels,
+                    selected = state.request.channel,
+                    label = Channel::label,
+                    onSelect = { ch ->
+                        headerOffsetPx = 0f
+                        vm.channel(ch)
+                    },
+                    height = 34.dp,
+                    cornerRadius = 10.dp,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // Optional Row 4: Toplist period segmented bar
+                AnimatedVisibility(
+                    visible = state.request.channel == Channel.Top,
+                    enter = expandVertically(tween(180)) + fadeIn(tween(140)),
+                    exit = shrinkVertically(tween(150)) + fadeOut(tween(110))
+                ) {
+                    SegmentedControl(
+                        items = toplistPeriods,
+                        selected = toplistPeriods.find { it.first == state.request.toplist } ?: toplistPeriods.first(),
+                        label = { it.second },
+                        onSelect = { vm.toplist(it.first) },
+                        height = 30.dp,
+                        cornerRadius = 8.dp,
                         modifier = Modifier.fillMaxWidth()
                     )
+                }
+            }
 
-                    // Optional Row 4: Toplist period segmented bar
-                    AnimatedVisibility(
-                        visible = state.request.channel == Channel.Top,
-                        enter = expandVertically(tween(180)) + fadeIn(tween(140)),
-                        exit = shrinkVertically(tween(150)) + fadeOut(tween(110))
-                    ) {
-                        SegmentedControl(
-                            items = toplistPeriods,
-                            selected = toplistPeriods.find { it.first == state.request.toplist } ?: toplistPeriods.first(),
-                            label = { it.second },
-                            onSelect = { vm.toplist(it.first) },
-                            height = 30.dp,
-                            cornerRadius = 8.dp,
-                            modifier = Modifier.fillMaxWidth()
+            // Hairline or subtle busy progress bar at bottom edge of header
+            if (state.result.busy) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                    color = colors.primary,
+                    trackColor = colors.primaryContainer.copy(alpha = 0.4f)
+                )
+            } else {
+                HorizontalDivider(thickness = 0.5.dp, color = extra.hairline)
+            }
+        }
+
+        // Seamless Punch-Hole Status Bar Cap:
+        // Stays 100% opaque and matched to extra.glassSurface while the header is visible, then morphs to
+        // solid background + a soft 14dp gradient fade below the cutout so scrolled covers never ghost or clash.
+        val scrimProgress = ((collapseFraction - 0.60f) / 0.40f).coerceIn(0f, 1f)
+        val topCapColor = lerp(extra.glassSurface.copy(alpha = 1f), colors.background, scrimProgress)
+        Column(
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .zIndex(4f)
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(topSafeInset)
+                    .background(topCapColor)
+            )
+            if (scrimProgress > 0.02f) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(14.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    colors.background.copy(alpha = 0.92f * scrimProgress),
+                                    Color.Transparent
+                                )
+                            )
                         )
-                    }
-                }
-
-                // Hairline or subtle busy progress bar at bottom edge of header
-                if (state.result.busy) {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth().height(2.dp),
-                        color = colors.primary,
-                        trackColor = colors.primaryContainer.copy(alpha = 0.4f)
-                    )
-                } else {
-                    HorizontalDivider(thickness = 0.5.dp, color = extra.hairline)
-                }
+                )
             }
         }
     }
@@ -486,6 +527,7 @@ private fun BrowseFilterSheet(
         Column(
             Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp, vertical = 2.dp),
             verticalArrangement = Arrangement.spacedBy(11.dp)
@@ -646,7 +688,7 @@ fun ShelfScreen(
 
     LaunchedEffect(shelf) { latestDockCb(false) }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().topSafePadding()) {
         Column(Modifier.fillMaxWidth().zIndex(2f).background(MaterialTheme.colorScheme.background)) {
             ScreenTitle("书库") {
                 if (shelf == Shelf.History && historyCount > 0) {

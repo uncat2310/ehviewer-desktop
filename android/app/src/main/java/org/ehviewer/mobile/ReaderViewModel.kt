@@ -590,6 +590,13 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         if (saved.get<String>("shelf") == Shelf.Cloud.name) updateCatalog(_cloud.value.request, fresh = true)
     }
 
+    fun invalidateCloudCatalog() {
+        catalogMap.keys.removeAll { it.channel == Channel.Cloud }
+        if (saved.get<String>("shelf") == Shelf.Cloud.name || _cloud.value.result.value != null) {
+            updateCatalog(_cloud.value.request, fresh = true)
+        }
+    }
+
     fun enqueue(gallery: Gallery) {
         if (gallery.pages <= 0) return
         val existing = downloads.value[gallery.key]
@@ -670,8 +677,13 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         }
     }
 
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
     fun clearCache() = runTask("已清理缓存") {
-        withContext(Dispatchers.IO) { app.repository.clearCache() }
+        withContext(Dispatchers.IO) {
+            app.repository.clearCache()
+            app.imageLoader.memoryCache?.clear()
+            app.imageLoader.diskCache?.clear()
+        }
         refreshCacheSize()
     }
 
