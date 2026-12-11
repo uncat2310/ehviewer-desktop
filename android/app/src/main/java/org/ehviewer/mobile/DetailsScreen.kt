@@ -305,9 +305,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
                                             .clickable {
-                                                vm.closeDetail()
-                                                vm.navigate(Section.Browse)
-                                                vm.search("uploader:\"${latest.uploader}\"")
+                                                vm.searchFromDetail("uploader:\"${latest.uploader}\"")
                                             }
                                             .padding(vertical = 2.dp)
                                     )
@@ -439,9 +437,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                                                 values.forEach { tag ->
                                                     Surface(
                                                         onClick = {
-                                                            vm.closeDetail()
-                                                            vm.navigate(Section.Browse)
-                                                            vm.search(if (namespace.isBlank()) tag else "$namespace:\"$tag$\"")
+                                                            vm.searchFromDetail(if (namespace.isBlank()) tag else "$namespace:\"$tag$\"")
                                                         },
                                                         shape = RoundedCornerShape(8.dp),
                                                         color = colors.surfaceContainer,

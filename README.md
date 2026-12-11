@@ -27,13 +27,13 @@
 
 双端共用统一克制的视觉语言（清爽白瓷浅色 / 纯正 OLED 深色、统一猫猫品牌徽章与语义配色）、完整表/里站协议、高速预读缓存与 **GitHub Releases 自动检测与一键更新**。
 
-### 下载使用（Android 最新：`v2.1.0` · Windows 最新：`v2.0.0`）
+### 下载使用（Android 最新：`v2.1.1` · Windows 最新：`v2.0.0`）
 
 前往 [GitHub Releases](https://github.com/uncat2310/CatViewer/releases) 直接下载对应平台成品：
 
 | 平台 | 文件名 | 说明 |
 | :--- | :--- | :--- |
-| **Android (8.0+)** | `CatViewer-Android_2.1.0.apk` | **约 2.1 MB 轻量原生安装包** · 沿用同签名无损覆盖升级；冷启动秒开、6 线程后台离线下载（无任务零驻留）、居中打孔全面屏无缝适配与内置 GitHub 自动更新 |
+| **Android (8.0+)** | `CatViewer-Android_2.1.1.apk` | **约 2.1 MB 轻量原生安装包** · 沿用同签名无损覆盖升级；冷启动秒开、6 线程后台离线下载（无任务零驻留）、居中打孔全面屏无缝适配、标签跳转多级返回与内置 GitHub 自动更新 |
 | **Windows (x64)** | `CatViewer-Desktop_2.0.0_x64_portable.exe` | **绿色单文件免安装版** · 下载双击即用；支持设置内一键检查并原地替换更新，数据自动兼容保留于 `%LOCALAPPDATA%\org.ehviewer.desktop\` |
 
 > **系统要求**：Windows 端需 Windows 10 / 11 (x64) 及 WebView2 Runtime（Win11 自带）；Android 端需 Android 8.0 (API 26) 及以上。
@@ -134,13 +134,13 @@ cd android
 
 Both apps share a restrained Apple-inspired design language (Porcelain Light / pure OLED Black Dark, unified cat brand emblem, semantic tokens), high-speed prefetching and failover pipelines, full Cloud & Local Favorites, Official Archive downloads, and built-in **GitHub Releases auto-update**.
 
-### Download (Android Latest: `v2.1.0` · Windows Latest: `v2.0.0`)
+### Download (Android Latest: `v2.1.1` · Windows Latest: `v2.0.0`)
 
 Download from [GitHub Releases](https://github.com/uncat2310/CatViewer/releases):
 
 | Platform | Asset | Notes |
 | :--- | :--- | :--- |
-| **Android (8.0+)** | `CatViewer-Android_2.1.0.apk` | **~2.1 MB native APK** — in-place upgrade compatible; instant cold-start SWR snapshots, 6-thread pipeline background downloads (zero idle drain), centered punch-hole full-screen UI, and built-in GitHub auto-update. |
+| **Android (8.0+)** | `CatViewer-Android_2.1.1.apk` | **~2.1 MB native APK** — in-place upgrade compatible; instant cold-start SWR snapshots, 6-thread pipeline background downloads (zero idle drain), centered punch-hole full-screen UI, multi-step tag-jump back stack, and built-in GitHub auto-update. |
 | **Windows (x64)** | `CatViewer-Desktop_2.0.0_x64_portable.exe` | **Portable single EXE** — zero install, double-click to run; in-app auto-update with atomic swap. Preserves existing `%LOCALAPPDATA%\org.ehviewer.desktop\` data seamlessly. |
 
 ### Highlights

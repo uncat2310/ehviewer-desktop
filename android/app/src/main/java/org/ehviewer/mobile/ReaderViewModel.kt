@@ -51,6 +51,17 @@ data class DetailState(
     val openArchiveOnLoad: Boolean = false
 )
 
+data class TagJumpOrigin(
+    val detail: DetailState,
+    val previousSection: Section,
+    val previousBrowse: BrowseState
+)
+
+internal fun <T> pushCapped(stack: List<T>, item: T, maxSize: Int = 16): List<T> {
+    val next = stack + item
+    return if (next.size > maxSize) next.drop(next.size - maxSize) else next
+}
+
 class ReaderViewModel(application: Application, private val saved: SavedStateHandle) : AndroidViewModel(application) {
     val app = application as ReaderApplication
     val preferences = app.preferences.state
@@ -86,6 +97,8 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     val cloud = _cloud.asStateFlow()
     private val _detail = MutableStateFlow<DetailState?>(null)
     val detail = _detail.asStateFlow()
+    private val _jumpHistory = MutableStateFlow<List<TagJumpOrigin>>(emptyList())
+    val jumpHistory = _jumpHistory.asStateFlow()
     private val _reader = MutableStateFlow<ReaderRequest?>(null)
     val reader = _reader.asStateFlow()
     private val _login = MutableStateFlow(false)
@@ -151,6 +164,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
 
     fun setSite(site: Site) {
         if (preferences.value.site == site) return
+        _jumpHistory.value = emptyList()
         app.preferences.update { it.copy(site = site) }
         updateCatalog(_browse.value.request.copy(site = site))
         if (saved.get<String>("shelf") == Shelf.Cloud.name) updateCatalog(_cloud.value.request.copy(site = site))
@@ -162,19 +176,58 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             showDetail(Gallery(url.toString(), "画廊"))
             return
         }
+        val trimmed = input.trim()
+        if (!ofCloud && trimmed.isEmpty()) _jumpHistory.value = emptyList()
         val source = if (ofCloud) _cloud else _browse
         val request = source.value.request
         updateCatalog(
             request.copy(
-                query = input.trim(),
+                query = trimmed,
                 channel = if (!ofCloud && request.channel !in setOf(Channel.Latest, Channel.Watched)) Channel.Latest else request.channel
             )
         )
     }
 
+    fun searchFromDetail(query: String) {
+        val currentDetail = _detail.value
+        if (currentDetail != null) {
+            val origin = TagJumpOrigin(
+                detail = currentDetail.copy(openArchiveOnLoad = false),
+                previousSection = enumOr(section.value, Section.Browse),
+                previousBrowse = _browse.value
+            )
+            _jumpHistory.value = pushCapped(_jumpHistory.value, origin)
+        }
+        closeDetail()
+        navigate(Section.Browse)
+        search(query)
+    }
+
+    fun popTagJump(): Boolean {
+        val stack = _jumpHistory.value
+        if (stack.isEmpty()) return false
+        val origin = stack.last()
+        _jumpHistory.value = stack.dropLast(1)
+        browseJob?.cancel()
+        val restoredBrowse = origin.previousBrowse.copy(
+            result = origin.previousBrowse.result.copy(busy = false),
+            pullRefreshing = false
+        )
+        _browse.value = restoredBrowse
+        saved["channel"] = restoredBrowse.request.channel.name
+        saved["query"] = restoredBrowse.request.query
+        saved["exclude"] = restoredBrowse.request.exclude
+        saved["section"] = origin.previousSection.name
+        saved["detail"] = origin.detail.seed.toJson().toString()
+        _detail.value = origin.detail.copy(detail = origin.detail.detail.copy(busy = false))
+        if (origin.detail.detail.value == null) loadDetail(origin.detail.overview)
+        return true
+    }
+
     fun channel(channel: Channel) {
         val current = _browse.value.request
         if (current.channel == channel && _browse.value.result.error == null) return
+        _jumpHistory.value = emptyList()
         val nextQuery = if (channel in setOf(Channel.Latest, Channel.Watched)) current.query else ""
         updateCatalog(current.copy(channel = channel, query = nextQuery))
     }

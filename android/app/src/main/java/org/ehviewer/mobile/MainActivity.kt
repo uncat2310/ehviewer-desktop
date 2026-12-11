@@ -165,6 +165,7 @@ private fun ReaderRoot(activity: MainActivity, vm: ReaderViewModel) {
     val rootSection by vm.section.collectAsStateWithLifecycle()
     val section = enumOr(rootSection, Section.Browse)
     val detail by vm.detail.collectAsStateWithLifecycle()
+    val jumpHistory by vm.jumpHistory.collectAsStateWithLifecycle()
     val reader by vm.reader.collectAsStateWithLifecycle()
     val login by vm.login.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
@@ -197,11 +198,16 @@ private fun ReaderRoot(activity: MainActivity, vm: ReaderViewModel) {
             snackbars.showSnackbar(text)
             if (vm.message.value == text) vm.message.value = null
         }
-        BackHandler(enabled = reader != null || detail != null || login || section != Section.Browse) {
+        BackHandler(
+            enabled = reader != null || detail != null || login ||
+                (section == Section.Browse && jumpHistory.isNotEmpty()) ||
+                section != Section.Browse
+        ) {
             when {
                 reader != null -> vm.closeReader()
                 detail != null -> vm.closeDetail()
                 login -> vm.setLogin(false)
+                section == Section.Browse && jumpHistory.isNotEmpty() -> vm.popTagJump()
                 else -> vm.navigate(Section.Browse)
             }
         }

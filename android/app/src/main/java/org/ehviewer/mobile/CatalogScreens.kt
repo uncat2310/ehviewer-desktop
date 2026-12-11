@@ -56,6 +56,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.LastPage
 import androidx.compose.material.icons.automirrored.outlined.NavigateBefore
 import androidx.compose.material.icons.automirrored.outlined.NavigateNext
@@ -172,6 +173,7 @@ fun BrowseScreen(
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val state by vm.browse.collectAsStateWithLifecycle()
     val entries by vm.library.collectAsStateWithLifecycle()
+    val jumpHistory by vm.jumpHistory.collectAsStateWithLifecycle()
     val colors = MaterialTheme.colorScheme
     val extra = LocalEhColors.current
     val density = LocalDensity.current
@@ -335,14 +337,34 @@ fun BrowseScreen(
             ) {
                 // Row 1: Mathematically centered Site Toggle aligned directly beneath the centered punch-hole
                 Box(Modifier.fillMaxWidth().height(38.dp)) {
-                    Image(
-                        painter = painterResource(R.drawable.ic_brand_cat),
-                        contentDescription = "CatViewer",
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                    )
+                    if (jumpHistory.isNotEmpty()) {
+                        Box(
+                            Modifier
+                                .align(Alignment.CenterStart)
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(colors.surfaceContainerHigh)
+                                .clickable(onClickLabel = "返回上一画廊") { vm.popTagJump() }
+                                .semantics { contentDescription = "返回上一画廊" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = null,
+                                tint = colors.onSurface,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    } else {
+                        Image(
+                            painter = painterResource(R.drawable.ic_brand_cat),
+                            contentDescription = "CatViewer",
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                        )
+                    }
                     SegmentedControl(
                         items = Site.entries,
                         selected = prefs.site,
