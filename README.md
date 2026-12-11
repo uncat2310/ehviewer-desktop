@@ -27,14 +27,14 @@
 
 双端共用统一克制的视觉语言（清爽白瓷浅色 / 纯正 OLED 深色、统一猫猫品牌徽章与语义配色）、完整表/里站协议、高速预读缓存与 **GitHub Releases 自动检测与一键更新**。
 
-### 下载使用（当前最新：`v2.0.0`）
+### 下载使用（Android 最新：`v2.1.0` · Windows 最新：`v2.0.0`）
 
-前往 [GitHub Releases](https://github.com/uncat2310/CatViewer/releases/latest) 直接下载对应平台成品：
+前往 [GitHub Releases](https://github.com/uncat2310/CatViewer/releases) 直接下载对应平台成品：
 
 | 平台 | 文件名 | 说明 |
 | :--- | :--- | :--- |
+| **Android (8.0+)** | `CatViewer-Android_2.1.0.apk` | **约 2.1 MB 轻量原生安装包** · 沿用同签名无损覆盖升级；冷启动秒开、6 线程后台离线下载（无任务零驻留）、居中打孔全面屏无缝适配与内置 GitHub 自动更新 |
 | **Windows (x64)** | `CatViewer-Desktop_2.0.0_x64_portable.exe` | **绿色单文件免安装版** · 下载双击即用；支持设置内一键检查并原地替换更新，数据自动兼容保留于 `%LOCALAPPDATA%\org.ehviewer.desktop\` |
-| **Android (8.0+)** | `CatViewer-Android_2.0.0.apk` | **约 2 MB 轻量原生安装包** · 沿用同签名无损覆盖升级；内置 GitHub 自动检测更新与一键下载安装，Cookie 经 Android Keystore 加密存储 |
 
 > **系统要求**：Windows 端需 Windows 10 / 11 (x64) 及 WebView2 Runtime（Win11 自带）；Android 端需 Android 8.0 (API 26) 及以上。
 
@@ -75,11 +75,11 @@
 - **Windows 11 原生打磨**：48px 无边框磨砂顶栏、单帧原子三态主题切换（跟随系统 / 浅色 / 深色）、侧栏猫猫品牌头像与登录状态指示点。
 
 #### Android 移动端（CatViewer Android）
-- **苹果质感原生交互与全屏沉浸**：顶部 `表站 | 里站` 居中弹簧滑块 + 38dp 搜索胶囊 + 频道分段栏，配合底部 56dp 悬浮玻璃胶囊 Dock；向下滑动浏览画廊时顶底栏自动顺滑收起，提供近乎全屏的看图视野。
-- **双色主题直通阅读器**：清爽白瓷浅色（阅读页纯白纸面 + 磨砂白胶囊）与纯正 OLED 纯黑深色（`#000000` 纯黑画布 + `#1C1C1E` 中性炭黑胶囊，零藏青色偏）。
-- **丝滑翻页预读管线**：开箱预设推荐参数（12 页智能预读、1024 MB 缓存、3 线程离线下载、音量键/边缘点击翻页）；详情页并行预热前 4 页、5 路并发预载 + 3 路 GPU 硬件预解码 + 4.5 秒 H@H 慢节点快切。
-- **内置 GitHub 自动更新**：设置页内置「软件更新」模块，支持启动静默检查、手动检查、更新日志展示、流式进度条下载与系统安装器一键拉起，自动走应用内代理/VPN。
-- **完整移动端能力**：5×2 分类筛选与语言快捷筛选、表/里站自动补拉通行证、云端/本地双收藏、离线下载与 CBZ/ZIP 导出、官方原包直下与配额查询。
+- **居中打孔全面屏无缝适配**：顶栏背景无缝向上包住打孔状态栏（零色差割线），向下滚动时自动淡出收起并切换顶部柔和渐隐遮罩；阅读器（含条漫模式）开启 `shortEdges / always` 真全面屏延伸，横竖屏均自动避让摄像头挖孔。
+- **冷启动秒开 + 静默刷新（SWR）**：Keystore 解密、书库解析与 DNS 预热全异步移出主线程；画廊列表与详情支持轻量 JSON 快照秒开，封面缓存键统一零闪烁直出，过期内容后台无感刷新。
+- **6 线程流水线后台下载（无任务零耗电）**：滑动窗口协程池 + `showkey` 预热 + 直写离线盘消除重复 I/O，显示实时下载速率；仅在存在下载任务时通过系统 WorkManager 按需挂载 `dataSync` 前台进度通知，任务结束即自动销毁零驻留，支持「仅在 Wi-Fi 下离线下载」。
+- **丝滑翻页预读管线**：开箱预设推荐参数（12 页智能预读、1024 MB 缓存、6 线程离线下载、音量键/边缘点击翻页）；详情页并行预热前 4 页、`showpage` 平稳节流、5 路并发预载 + 3 路 GPU 硬件预解码 + 预载失败自动退避补载（彻底杜绝漏页）+ H@H 慢节点快切。
+- **双色主题直通阅读器 & 顺手交互**：清爽白瓷浅色与纯正 OLED 纯黑深色；一屏免滑动 10 夹云端收藏弹窗、对称胶囊底部翻页栏、5×2 分类与语言快捷筛选、内置 GitHub 自动更新、官方原包直下与 CBZ/ZIP 导出。
 
 ### 桌面端快捷键
 
@@ -134,14 +134,14 @@ cd android
 
 Both apps share a restrained Apple-inspired design language (Porcelain Light / pure OLED Black Dark, unified cat brand emblem, semantic tokens), high-speed prefetching and failover pipelines, full Cloud & Local Favorites, Official Archive downloads, and built-in **GitHub Releases auto-update**.
 
-### Download (Latest: `v2.0.0`)
+### Download (Android Latest: `v2.1.0` · Windows Latest: `v2.0.0`)
 
-Download from [GitHub Releases](https://github.com/uncat2310/CatViewer/releases/latest):
+Download from [GitHub Releases](https://github.com/uncat2310/CatViewer/releases):
 
 | Platform | Asset | Notes |
 | :--- | :--- | :--- |
+| **Android (8.0+)** | `CatViewer-Android_2.1.0.apk` | **~2.1 MB native APK** — in-place upgrade compatible; instant cold-start SWR snapshots, 6-thread pipeline background downloads (zero idle drain), centered punch-hole full-screen UI, and built-in GitHub auto-update. |
 | **Windows (x64)** | `CatViewer-Desktop_2.0.0_x64_portable.exe` | **Portable single EXE** — zero install, double-click to run; in-app auto-update with atomic swap. Preserves existing `%LOCALAPPDATA%\org.ehviewer.desktop\` data seamlessly. |
-| **Android (8.0+)** | `CatViewer-Android_2.0.0.apk` | **~2 MB native APK** — in-place upgrade compatible with earlier releases; built-in GitHub auto-update check, streaming APK download, and one-tap system installer launch. |
 
 ### Highlights
 
@@ -151,10 +151,10 @@ Download from [GitHub Releases](https://github.com/uncat2310/CatViewer/releases/
   - Cloud Favorites (0–9 color-coded folders + notes) & offline Local Favorites, Standard / Prefer Original / Strict Original quality modes, live Image Limits meter (`home.php`), Official Archive streaming download (`archiver.php`), and ZIP/CBZ export.
   - Built-in GitHub Releases auto-update check & atomic portable EXE self-replacement.
 - **CatViewer Android (Android 8.0+)**:
-  - Apple-inspired symmetrical top bar (`Public | ExHentai` GPU-spring segmented control), 38dp search pill, collapsible top chrome, and 56dp auto-hiding floating glass tab dock for full-bleed gallery scrolling.
-  - Dual-theme Reader following Light (pure white paper + frosted white HUD) and Dark (pure `#000000` OLED black + neutral `#1C1C1E` charcoal HUD, zero navy tint).
-  - Out-of-the-box speed pipeline: 12-page smart prefetch, 4-page parallel details warmup, 5-way preload + 3-way GPU hardware pre-decode, 4.5s H@H fast-failover with slow-host tracking, and 1024 MB LRU disk cache.
-  - Built-in GitHub Releases auto-update in **Settings → Software Update** (background check toggle, manual check, release notes, live download progress, and FileProvider system installer).
+  - Seamless centered punch-hole full-screen adaptation (`shortEdges` / `always` cutout mode, unified top header wrapping the status bar with zero color seam, soft top fade scrim on scroll, and full-bleed immersive reader).
+  - Instant cold-start UX: off-main-thread Keystore/storage/DNS warmup, fast JSON catalog snapshots with Stale-While-Revalidate background refresh, unified Coil RGB565 cover caching, and anti-flash skeleton cards.
+  - 6-thread sliding-window background download engine with live transfer rate, zero-double-write storage, Wi-Fi-only toggle, and on-demand WorkManager `dataSync` foreground notification (zero idle background services).
+  - Reliable prefetch pipeline: 12-page smart prefetch, paced `showpage` API calls, automatic self-healing retry for transient prefetch drops, 3-way GPU hardware pre-decode, plus single-screen 10-folder Cloud Favorites sheet, symmetrical pagination capsule, and built-in GitHub auto-update.
 
 ### Build from Source
 
