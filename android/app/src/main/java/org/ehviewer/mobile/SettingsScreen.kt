@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -100,22 +101,28 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()
         ) {
-            // 1. Account & Image Quota Group
+            // 1. Account & Image Quota Group (Apple ID-style progressive disclosure)
             item(key = "account") {
                 InsetGroup(title = "账号与站点") {
                     Row(
-                        Modifier.fillMaxWidth().padding(16.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (session.connected) Modifier.clickable(enabled = !busy) { sheet = "account" }
+                                else Modifier
+                            )
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Box(Modifier.size(48.dp)) {
+                        Box(Modifier.size(46.dp)) {
                             Image(
                                 painter = painterResource(R.drawable.ic_brand_cat),
                                 contentDescription = null,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .border(0.5.dp, extra.coverBorder, RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .border(0.5.dp, extra.coverBorder, RoundedCornerShape(13.dp))
                             )
                             if (session.connected) {
                                 Box(
@@ -128,28 +135,34 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                                 )
                             }
                         }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
                                 if (session.connected) "ID ${session.member}" else "未登录账号",
                                 style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum")
                             )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                StatusPill(
-                                    text = if (session.connected) "表站已登录" else "访客模式",
-                                    containerColor = if (session.connected) extra.successContainer else colors.surfaceContainerHigh,
-                                    contentColor = if (session.connected) extra.success else colors.onSurfaceVariant
-                                )
-                                if (session.connected) {
-                                    StatusPill(
-                                        text = if (session.privateReady) "里站已解锁" else "里站未就绪",
-                                        containerColor = if (session.privateReady) extra.successContainer else extra.warningContainer,
-                                        contentColor = if (session.privateReady) extra.success else extra.warning
-                                    )
+                            Text(
+                                when {
+                                    busy -> "正在验证站点会话…"
+                                    !session.connected -> "登录后可访问里站与云端收藏"
+                                    session.privateReady -> "表站 · 里站已解锁"
+                                    else -> "表站已登录 · 里站未就绪"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = when {
+                                    session.connected && !session.privateReady && !busy -> extra.warning
+                                    else -> colors.onSurfaceVariant
                                 }
-                            }
+                            )
+                        }
+                        if (busy) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else if (session.connected) {
+                            Icon(
+                                Icons.Outlined.ChevronRight,
+                                contentDescription = "管理账号",
+                                tint = colors.onSurfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
                     }
 
@@ -158,57 +171,28 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                             error.orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.error,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(
-                            onClick = { vm.setLogin(true) },
-                            enabled = !busy,
-                            shape = RoundedCornerShape(11.dp),
-                            modifier = Modifier.weight(1f).height(42.dp)
-                        ) { Text(if (session.connected) "重新登录" else "网页登录") }
-                        FilledTonalButton(
-                            onClick = { dialog = "cookies" },
-                            enabled = !busy,
-                            shape = RoundedCornerShape(11.dp),
-                            modifier = Modifier.weight(1f).height(42.dp)
-                        ) { Text("导入 Cookie") }
-                    }
-
-                    if (busy) {
+                    if (!session.connected) {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Text("正在验证站点会话…", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                            Button(
+                                onClick = { vm.setLogin(true) },
+                                enabled = !busy,
+                                shape = RoundedCornerShape(11.dp),
+                                modifier = Modifier.weight(1f).height(42.dp)
+                            ) { Text("网页登录") }
+                            FilledTonalButton(
+                                onClick = { dialog = "cookies" },
+                                enabled = !busy,
+                                shape = RoundedCornerShape(11.dp),
+                                modifier = Modifier.weight(1f).height(42.dp)
+                            ) { Text("导入 Cookie") }
                         }
-                    }
-
-                    if (session.connected) {
-                        InsetDivider()
-                        InsetRow(
-                            title = "刷新里站通行证",
-                            value = if (session.privateReady) "已就绪" else "点击获取",
-                            onClick = if (!busy) vm::refreshPass else null
-                        )
-                        InsetDivider()
-                        InsetRow(
-                            title = "验证当前会话",
-                            onClick = if (!busy) vm::probeSession else null
-                        )
-                        InsetDivider()
-                        InsetRow(
-                            title = "退出当前账号",
-                            titleColor = colors.error,
-                            onClick = if (!busy) ({ dialog = "logout" }) else null
-                        )
                     }
 
                     InsetDivider()
@@ -610,8 +594,90 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
         }
     }
 
+    // Account Management Bottom Sheet (Progressive disclosure when logged in)
+    if (sheet == "account" && session.connected) {
+        val accountSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { sheet = "" },
+            sheetState = accountSheetState,
+            containerColor = colors.surfaceContainerLow
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.ic_brand_cat),
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(0.5.dp, extra.coverBorder, RoundedCornerShape(12.dp))
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "ID ${session.member}",
+                            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum")
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            StatusPill("表站已登录", extra.successContainer, extra.success)
+                            StatusPill(
+                                text = if (session.privateReady) "里站已解锁" else "里站未就绪",
+                                containerColor = if (session.privateReady) extra.successContainer else extra.warningContainer,
+                                contentColor = if (session.privateReady) extra.success else extra.warning
+                            )
+                        }
+                    }
+                }
+
+                InsetGroup {
+                    InsetRow(
+                        title = "刷新里站通行证",
+                        value = if (session.privateReady) "已就绪" else "点击获取",
+                        onClick = { sheet = ""; vm.refreshPass() }
+                    )
+                    InsetDivider()
+                    InsetRow(
+                        title = "验证当前会话",
+                        onClick = { sheet = ""; vm.probeSession() }
+                    )
+                    InsetDivider()
+                    InsetRow(
+                        title = "切换 / 重新登录",
+                        onClick = { sheet = ""; vm.setLogin(true) }
+                    )
+                    InsetDivider()
+                    InsetRow(
+                        title = "导入 Cookie",
+                        onClick = { sheet = ""; dialog = "cookies" }
+                    )
+                }
+
+                InsetGroup {
+                    InsetRow(
+                        title = "退出当前账号",
+                        titleColor = colors.error,
+                        onClick = { sheet = ""; dialog = "logout" }
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+        }
+    }
+
     // Option Picker Bottom Sheet
-    if (sheet.isNotEmpty()) {
+    if (sheet.isNotEmpty() && sheet != "account") {
         val spec = when (sheet) {
             "mode" -> PickerSpec(
                 "默认阅读模式",
