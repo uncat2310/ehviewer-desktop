@@ -3,6 +3,7 @@ package org.ehviewer.mobile
 import androidx.compose.runtime.Immutable
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 
 enum class Site(val host: String, val label: String) {
@@ -51,7 +52,8 @@ data class Preferences(
     val fit: Fit = Fit.Screen,
     val appearance: Appearance = Appearance.System,
     val prefetch: Int = 12,
-    val downloadParallelism: Int = 3,
+    val downloadParallelism: Int = 6,
+    val wifiOnlyDownload: Boolean = false,
     val cacheMb: Int = 1024,
     val metaMinutes: Int = 15,
     val proxy: String = "",
@@ -144,7 +146,65 @@ data class Catalog(
     val last: HttpUrl?,
     val folders: List<Folder>,
     val resultCount: String
-)
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("url", url.toString())
+        .put("first", first?.toString().orEmpty())
+        .put("previous", previous?.toString().orEmpty())
+        .put("next", next?.toString().orEmpty())
+        .put("last", last?.toString().orEmpty())
+        .put("resultCount", resultCount)
+        .put("folders", JSONArray().apply {
+            folders.forEach { put(JSONObject().put("slot", it.slot).put("label", it.label)) }
+        })
+        .put("galleries", JSONArray().apply {
+            galleries.forEach { put(it.toJson()) }
+        })
+
+    companion object {
+        fun fromJson(data: JSONObject): Catalog? = runCatching {
+            val baseUrl = data.optString("url").toHttpUrlOrNull() ?: return null
+            val foldersArr = data.optJSONArray("folders")
+            val parsedFolders = buildList {
+                if (foldersArr != null) {
+                    for (i in 0 until foldersArr.length()) {
+                        val obj = foldersArr.optJSONObject(i) ?: continue
+                        val slot = obj.optInt("slot", -1)
+                        if (slot in 0..9) add(Folder(slot, obj.optString("label")))
+                    }
+                }
+            }
+            val galleriesArr = data.optJSONArray("galleries")
+            val parsedGalleries = buildList {
+                if (galleriesArr != null) {
+                    for (i in 0 until galleriesArr.length()) {
+                        val obj = galleriesArr.optJSONObject(i) ?: continue
+                        runCatching { Gallery.fromJson(obj) }.getOrNull()?.let(::add)
+                    }
+                }
+            }
+            Catalog(
+                galleries = parsedGalleries,
+                url = baseUrl,
+                first = data.optString("first").takeIf(String::isNotBlank)?.toHttpUrlOrNull(),
+                previous = data.optString("previous").takeIf(String::isNotBlank)?.toHttpUrlOrNull(),
+                next = data.optString("next").takeIf(String::isNotBlank)?.toHttpUrlOrNull(),
+                last = data.optString("last").takeIf(String::isNotBlank)?.toHttpUrlOrNull(),
+                folders = parsedFolders,
+                resultCount = data.optString("resultCount")
+            )
+        }.getOrNull()
+    }
+}
+
+@Immutable
+data class CatalogSnapshot(val catalog: Catalog, val savedAt: Long, val fresh: Boolean)
+
+internal fun isSnapshotFresh(savedAtMs: Long, nowMs: Long, metaMinutes: Int): Boolean {
+    if (metaMinutes <= 0) return false
+    val age = nowMs - savedAtMs
+    return age in 0 until (metaMinutes * 60_000L)
+}
 
 @Immutable
 data class Preview(val page: Int, val url: HttpUrl, val image: String = "", val sprite: Sprite? = null)

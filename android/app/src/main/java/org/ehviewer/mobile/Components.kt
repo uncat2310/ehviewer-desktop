@@ -1,6 +1,11 @@
 package org.ehviewer.mobile
 
+import android.Manifest
 import android.animation.ValueAnimator
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -66,6 +71,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -78,7 +84,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Scale
 
 @Composable
 fun ScreenTitle(
@@ -208,11 +219,24 @@ fun Cover(
                 modifier = Modifier.align(Alignment.Center).size(22.dp)
             )
         } else {
+            val context = LocalContext.current
             var attempt by remember(model) { mutableIntStateOf(0) }
             var failed by remember(model, attempt) { mutableStateOf(false) }
+            val request = remember(model, attempt, context) {
+                if (model is ImageRequest) model
+                else ImageRequest.Builder(context)
+                    .data(model)
+                    .precision(Precision.INEXACT)
+                    .scale(Scale.FILL)
+                    .allowRgb565(true)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .crossfade(false)
+                    .build()
+            }
             key(model, attempt) {
                 AsyncImage(
-                    model = model,
+                    model = request,
                     contentDescription = description,
                     modifier = Modifier.matchParentSize(),
                     contentScale = ContentScale.Crop,
@@ -521,3 +545,31 @@ fun StatePanel(
 
 @Composable
 fun Gap(size: Dp = 8.dp) = Spacer(Modifier.width(size))
+
+private var askedNotificationPermission = false
+
+/**
+ * Starts an offline download and politely asks for POST_NOTIFICATIONS once on Android 13+
+ * so background download progress can appear in the system notification shade.
+ */
+@Composable
+fun rememberDownloadStarter(vm: ReaderViewModel): (Gallery) -> Unit {
+    val context = LocalContext.current
+    var pending by remember { mutableStateOf<Gallery?>(null) }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        pending?.let(vm::enqueue)
+        pending = null
+    }
+    return { gallery ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !askedNotificationPermission &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askedNotificationPermission = true
+            pending = gallery
+            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            vm.enqueue(gallery)
+        }
+    }
+}

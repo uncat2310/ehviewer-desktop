@@ -6,6 +6,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
+import coil.imageLoader
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Scale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -35,7 +40,8 @@ data class BrowseState(
     val request: CatalogRequest,
     val result: Load<Catalog> = Load(),
     val index: Int = 1,
-    val pages: Map<Int, HttpUrl> = emptyMap()
+    val pages: Map<Int, HttpUrl> = emptyMap(),
+    val pullRefreshing: Boolean = false
 )
 
 data class DetailState(
@@ -94,7 +100,12 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
 
     init {
         viewModelScope.launch {
-            app.transfer.work.collectLatest {
+            app.sessions.state.collectLatest { session.value = it }
+        }
+        viewModelScope.launch {
+            // Initialize WorkManager off the Main Thread so frame 1 stays unblocked.
+            val workFlow = withContext(Dispatchers.IO) { app.transfer.work }
+            workFlow.collectLatest {
                 work.value = it
                 refreshCounts()
             }
@@ -116,7 +127,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         viewModelScope.launch(Dispatchers.IO) { app.updater.cleanupStaleUpdates() }
         if (preferences.value.autoCheckUpdates) {
             viewModelScope.launch {
-                kotlinx.coroutines.delay(1500)
+                kotlinx.coroutines.delay(2500)
                 checkUpdates(manual = false)
             }
         }
@@ -183,7 +194,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     fun toplist(period: String) = updateCatalog(_browse.value.request.copy(toplist = period))
     fun cloudFolder(slot: Int?) = updateCatalog(_cloud.value.request.copy(folder = slot))
 
-    fun updateCatalog(request: CatalogRequest, fresh: Boolean = false) {
+    fun updateCatalog(request: CatalogRequest, fresh: Boolean = false, fromPull: Boolean = false) {
         val isCloud = request.channel == Channel.Cloud
         val state = if (isCloud) _cloud else _browse
         if (!isCloud) {
@@ -191,22 +202,17 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             saved["query"] = request.query
             saved["exclude"] = request.exclude
         }
-        if (request.channel == Channel.Watched && !session.value.connected) {
-            if (isCloud) cloudJob?.cancel() else browseJob?.cancel()
-            state.value = BrowseState(request, Load(error = "登录账号后即可查看关注列表。"))
-            return
-        }
         val cached = catalogMap[request]
         if (!fresh && cached?.result?.value != null) {
             if (isCloud) cloudJob?.cancel() else browseJob?.cancel()
-            state.value = cached
+            state.value = cached.copy(pullRefreshing = false)
             return
         }
         val sameRequest = state.value.request == request
         val base = if (sameRequest) state.value else BrowseState(request)
-        val retainedValue = state.value.result.value
+        val retainedValue = if (sameRequest) state.value.result.value else null
         val fetchUrl = if (sameRequest) base.result.value?.url ?: request.url() else request.url()
-        fetchCatalog(state, base, fetchUrl, base.index, fresh, retainedValue)
+        fetchCatalog(state, base, fetchUrl, base.index, fresh, retainedValue, fromPull)
     }
 
     fun moveCatalog(cloud: Boolean, direction: String) {
@@ -262,44 +268,125 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         url: HttpUrl,
         index: Int,
         fresh: Boolean = false,
-        retainedValue: Catalog? = current.result.value
+        retainedValue: Catalog? = current.result.value,
+        fromPull: Boolean = false
     ) {
         val cloud = current.request.channel == Channel.Cloud
         if (cloud) cloudJob?.cancel() else browseJob?.cancel()
-        // Keep previous galleries visible during switch to avoid white flash / jarring layout jumps.
-        state.value = current.copy(result = Load(retainedValue, busy = true))
+        state.value = current.copy(
+            result = Load(retainedValue, busy = true),
+            pullRefreshing = fromPull && retainedValue != null
+        )
         val job = viewModelScope.launch {
+            val activeSession = app.sessions.awaitReady()
+            session.value = activeSession
+            if (current.request.channel == Channel.Watched && !activeSession.connected) {
+                state.value = BrowseState(current.request, Load(error = "登录账号后即可查看关注列表。"))
+                return@launch
+            }
+
+            // Tier 2: Instant disk JSON snapshot (Stale-While-Revalidate) so opening or switching tabs never waits.
+            var shownSnapshot: Catalog? = null
+            if (!fresh && index == 1 && url == current.request.url()) {
+                val snap = app.consumeStartupSnapshot(current.request)
+                    ?: readerResult { app.repository.catalogSnapshot(url) }.getOrNull()
+                if (snap != null) {
+                    shownSnapshot = snap.catalog
+                    prewarmCovers(snap.catalog.galleries)
+                    val hydrated = current.copy(
+                        result = Load(snap.catalog, busy = !snap.fresh),
+                        index = index,
+                        pages = if (index > 0) current.pages + (index to snap.catalog.url) else current.pages,
+                        pullRefreshing = false
+                    )
+                    if (snap.fresh) {
+                        commitCatalog(state, hydrated)
+                        return@launch
+                    } else {
+                        state.value = hydrated
+                    }
+                }
+            }
+
             readerResult {
                 // Auto-fetch ExHentai igneous pass once if user is logged in and switches to ExHentai.
                 val needsPrivatePass = current.request.site == Site.Private &&
                     current.request.channel != Channel.Top &&
-                    session.value.connected &&
-                    !session.value.privateReady
+                    activeSession.connected &&
+                    !activeSession.privateReady
                 if (needsPrivatePass) {
-                    readerResult { app.network.refreshPass() }.onSuccess { upgraded ->
+                    readerResult { app.network.refreshPass(activeSession) }.onSuccess { upgraded ->
                         withContext(Dispatchers.IO) { app.sessions.save(upgraded) }
                         session.value = upgraded
                     }
                 }
-                app.repository.catalog(url, fresh)
+                app.repository.catalog(url, fresh || shownSnapshot != null)
             }.fold(
                 { result ->
+                    prewarmCovers(result.galleries)
+                    val snapCatalog = shownSnapshot
+                    val unchanged = snapCatalog != null &&
+                        snapCatalog.galleries.map(Gallery::key) == result.galleries.map(Gallery::key) &&
+                        snapCatalog.next == result.next &&
+                        snapCatalog.previous == result.previous
+                    val finalCatalog = if (unchanged) requireNotNull(snapCatalog) else result
                     commitCatalog(
                         state,
                         current.copy(
-                            result = Load(result),
+                            result = Load(finalCatalog),
                             index = index,
-                            pages = if (index > 0) current.pages + (index to result.url) else current.pages
+                            pages = if (index > 0) current.pages + (index to finalCatalog.url) else current.pages,
+                            pullRefreshing = false
                         )
                     )
                 },
                 { error ->
-                    // On error after switching to a new request, show clear error state instead of stale list.
-                    state.value = current.copy(result = Load(current.result.value, error = error.userMessage()))
+                    val snapCatalog = shownSnapshot
+                    if (snapCatalog != null) {
+                        // Keep cached content usable when offline or temporarily unreachable.
+                        commitCatalog(
+                            state,
+                            current.copy(
+                                result = Load(snapCatalog),
+                                index = index,
+                                pages = if (index > 0) current.pages + (index to snapCatalog.url) else current.pages,
+                                pullRefreshing = false
+                            )
+                        )
+                        message.value = "当前显示缓存内容，${error.userMessage()}"
+                    } else {
+                        state.value = current.copy(
+                            result = Load(current.result.value, error = error.userMessage()),
+                            pullRefreshing = false
+                        )
+                    }
                 }
             )
         }
         if (cloud) cloudJob = job else browseJob = job
+    }
+
+    private fun prewarmCovers(galleries: List<Gallery>) {
+        if (galleries.isEmpty()) return
+        val loader = app.imageLoader
+        val width = ((app.resources.displayMetrics.widthPixels - (39 * app.resources.displayMetrics.density).toInt()) / 2)
+            .coerceIn(220, 560)
+        val height = (width / 0.73f).toInt()
+        galleries.take(12).forEach { gallery ->
+            val cover = gallery.cover
+            if (cover.isBlank()) return@forEach
+            loader.enqueue(
+                ImageRequest.Builder(app)
+                    .data(cover)
+                    .size(width, height)
+                    .scale(Scale.FILL)
+                    .precision(Precision.INEXACT)
+                    .allowRgb565(true)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .build()
+            )
+        }
     }
 
     private fun commitCatalog(state: MutableStateFlow<BrowseState>, value: BrowseState) {
@@ -323,15 +410,35 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     fun loadDetail(overview: Int) {
         val state = _detail.value ?: return
         detailJob?.cancel()
+        val forceFresh = state.detail.error != null
         _detail.value = state.copy(detail = Load(state.detail.value, busy = true))
         detailJob = viewModelScope.launch {
-            readerResult { app.repository.detail(state.seed, overview, fresh = state.detail.error != null) }.fold(
+            var shownCached: Detail? = null
+            if (!forceFresh) {
+                val cached = readerResult { app.repository.cachedDetail(state.seed, overview) }.getOrNull()
+                if (cached != null) {
+                    val (detailValue, isFresh) = cached
+                    shownCached = detailValue
+                    saved["detail"] = detailValue.gallery.toJson().toString()
+                    _detail.value = DetailState(detailValue.gallery, Load(detailValue, busy = !isFresh), overview, state.openArchiveOnLoad)
+                    if (overview == 0) warmReadingStart(detailValue.gallery)
+                    if (isFresh) return@launch
+                }
+            }
+            readerResult { app.repository.detail(state.seed, overview, fresh = forceFresh || shownCached != null) }.fold(
                 { value ->
                     saved["detail"] = value.gallery.toJson().toString()
                     _detail.value = DetailState(value.gallery, Load(value), overview, state.openArchiveOnLoad)
-                    if (overview == 0) warmReadingStart(value.gallery)
+                    if (overview == 0 && shownCached == null) warmReadingStart(value.gallery)
                 },
-                { error -> _detail.value = state.copy(detail = Load(state.detail.value, error = error.userMessage())) }
+                { error ->
+                    val fallback = shownCached
+                    if (fallback != null) {
+                        _detail.value = DetailState(fallback.gallery, Load(fallback), overview, state.openArchiveOnLoad)
+                    } else {
+                        _detail.value = state.copy(detail = Load(state.detail.value, error = error.userMessage()))
+                    }
+                }
             )
         }
     }
@@ -405,14 +512,15 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     }
 
     fun probeSession() = accountAction {
-        val session = app.sessions.value
-        if (!session.connected) throw ReaderFailure("请先登录或导入 Cookie。")
-        app.network.probe(preferences.value.site, session)
+        val active = app.sessions.awaitReady()
+        if (!active.connected) throw ReaderFailure("请先登录或导入 Cookie。")
+        app.network.probe(preferences.value.site, active)
         message.value = "${preferences.value.site.label}会话已验证"
     }
 
     fun refreshPass() = accountAction(reload = true) {
-        val candidate = app.network.refreshPass()
+        val active = app.sessions.awaitReady()
+        val candidate = app.network.refreshPass(active)
         app.network.probe(Site.Private, candidate)
         withContext(Dispatchers.IO) { app.sessions.save(candidate) }
         session.value = candidate

@@ -3,6 +3,10 @@ package org.ehviewer.mobile
 import android.animation.ValueAnimator
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -125,6 +129,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.imageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Scale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
@@ -253,13 +259,13 @@ fun BrowseScreen(
         ) {
             // Content Layer: Full-bleed gallery grid scrolling smoothly under collapsing header & floating dock
             PullToRefreshBox(
-                isRefreshing = state.result.busy && state.result.value != null,
-                onRefresh = { vm.updateCatalog(state.request, fresh = true) },
+                isRefreshing = state.pullRefreshing,
+                onRefresh = { vm.updateCatalog(state.request, fresh = true, fromPull = true) },
                 state = pullState,
                 indicator = {
                     PullToRefreshDefaults.Indicator(
                         state = pullState,
-                        isRefreshing = state.result.busy && state.result.value != null,
+                        isRefreshing = state.pullRefreshing,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .padding(top = (headerHeightDp + with(density) { headerOffsetPx.toDp() }).coerceAtLeast(4.dp))
@@ -272,6 +278,7 @@ fun BrowseScreen(
                     compact = prefs.compactCatalog,
                     topPad = 0.dp,
                     bottomPad = bottomPad,
+                    loadingEmpty = state.result.value == null && state.result.busy,
                     pageFor = { entries[it.key]?.page ?: 0 },
                     top = {
                         item(key = "header-spacer", span = { GridItemSpan(maxLineSpan) }) {
@@ -705,8 +712,8 @@ fun ShelfScreen(
             }
         } else {
             PullToRefreshBox(
-                isRefreshing = state.result.busy && state.result.value != null,
-                onRefresh = { vm.updateCatalog(state.request, fresh = true) },
+                isRefreshing = state.pullRefreshing,
+                onRefresh = { vm.updateCatalog(state.request, fresh = true, fromPull = true) },
                 modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds().nestedScroll(dockScroll)
             ) {
                 GalleryGrid(
@@ -716,6 +723,7 @@ fun ShelfScreen(
                     compact = prefs.compactCatalog,
                     topPad = 10.dp,
                     bottomPad = bottomPad,
+                    loadingEmpty = state.result.value == null && state.result.busy,
                     pageFor = { entries[it.key]?.page ?: 0 },
                     top = {
                         full("cloud-form") {
@@ -781,11 +789,22 @@ private fun GalleryGrid(
     compact: Boolean = false,
     topPad: Dp = 10.dp,
     bottomPad: Dp = 84.dp,
+    loadingEmpty: Boolean = false,
     pageFor: (Gallery) -> Int = { 0 },
     footer: LazyGridScope.() -> Unit = {}
 ) {
     val context = LocalContext.current
     val currentItems by rememberUpdatedState(items)
+    // Delay skeleton by 60ms so ~3ms disk snapshot hits never flash placeholder cards.
+    var showSkeleton by remember { mutableStateOf(false) }
+    LaunchedEffect(loadingEmpty, items.isEmpty()) {
+        if (loadingEmpty && items.isEmpty()) {
+            delay(60)
+            showSkeleton = true
+        } else {
+            showSkeleton = false
+        }
+    }
     LaunchedEffect(grid, items.size, compact, context) {
         snapshotFlow {
             val layout = grid.layoutInfo
@@ -799,15 +818,18 @@ private fun GalleryGrid(
             val list = currentItems
             val last = list.indexOfFirst { it.key == key }
             if (last < 0) return@collectLatest
-            for (index in last + 1..minOf(list.lastIndex, last + 6)) {
+            for (index in last + 1..minOf(list.lastIndex, last + 8)) {
                 val cover = list[index].cover
                 if (cover.isBlank()) continue
                 context.imageLoader.enqueue(
                     ImageRequest.Builder(context)
                         .data(cover)
-                        .size(width, (width / 0.74f).toInt())
-                        .scale(coil.size.Scale.FILL)
+                        .size(width, (width / 0.73f).toInt())
+                        .scale(Scale.FILL)
+                        .precision(Precision.INEXACT)
+                        .allowRgb565(true)
                         .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
                         .build()
                 )
             }
@@ -822,11 +844,86 @@ private fun GalleryGrid(
         horizontalArrangement = Arrangement.spacedBy(11.dp)
     ) {
         top()
-        items(items, key = Gallery::key, contentType = { "gallery" }) { gallery ->
-            if (compact) CompactGalleryCard(gallery, pageFor(gallery)) { onOpen(gallery) }
-            else GalleryCell(gallery, pageFor(gallery)) { onOpen(gallery) }
+        if (showSkeleton && items.isEmpty()) {
+            items(if (compact) 6 else 8, key = { "skeleton-$it" }, contentType = { "skeleton" }) {
+                if (compact) CompactSkeletonCard() else GallerySkeletonCell()
+            }
+        } else {
+            items(items, key = Gallery::key, contentType = { "gallery" }) { gallery ->
+                if (compact) CompactGalleryCard(gallery, pageFor(gallery)) { onOpen(gallery) }
+                else GalleryCell(gallery, pageFor(gallery)) { onOpen(gallery) }
+            }
         }
         footer()
+    }
+}
+
+@Composable
+private fun skeletonPulseAlpha(): Float {
+    if (!ValueAnimator.areAnimatorsEnabled()) return 0.65f
+    val transition = rememberInfiniteTransition(label = "skeleton")
+    val alpha by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.85f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "skeleton-alpha"
+    )
+    return alpha
+}
+
+@Composable
+private fun GallerySkeletonCell() {
+    val alpha = skeletonPulseAlpha()
+    val tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = alpha)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.73f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(tint)
+        )
+        Box(
+            Modifier
+                .fillMaxWidth(0.86f)
+                .height(13.dp)
+                .padding(horizontal = 2.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(tint)
+        )
+        Box(
+            Modifier
+                .fillMaxWidth(0.52f)
+                .height(11.dp)
+                .padding(horizontal = 2.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(tint)
+        )
+    }
+}
+
+@Composable
+private fun CompactSkeletonCard() {
+    val alpha = skeletonPulseAlpha()
+    val tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = alpha)
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceContainerLowest,
+        border = BorderStroke(0.5.dp, LocalEhColors.current.cardBorder)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Box(Modifier.size(76.dp, 104.dp).clip(RoundedCornerShape(10.dp)).background(tint))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.fillMaxWidth(0.9f).height(15.dp).clip(RoundedCornerShape(5.dp)).background(tint))
+                Box(Modifier.fillMaxWidth(0.65f).height(15.dp).clip(RoundedCornerShape(5.dp)).background(tint))
+                Box(Modifier.fillMaxWidth(0.45f).height(12.dp).clip(RoundedCornerShape(5.dp)).background(tint))
+            }
+        }
     }
 }
 
@@ -1171,7 +1268,6 @@ private fun CatalogFooter(state: BrowseState, vm: ReaderViewModel, cloud: Boolea
         StatePanel("加载失败", state.result.error, "重试", { vm.updateCatalog(state.request, fresh = true) })
     }
     if (data == null) {
-        if (state.result.busy) StatePanel("正在加载画廊", busy = true)
         return
     }
     if (data.galleries.isEmpty() && state.result.error == null) {

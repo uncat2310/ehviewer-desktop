@@ -59,6 +59,7 @@ fun DownloadsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
     var remove by rememberSaveable { mutableStateOf<String?>(null) }
     var export by rememberSaveable { mutableStateOf<String?>(null) }
 
+    val startDownload = rememberDownloadStarter(vm)
     val exported: (android.net.Uri?) -> Unit = { uri ->
         val record = records[export]
         export = null
@@ -102,15 +103,19 @@ fun DownloadsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                     val status = work[gallery.key]
                     val count = maxOf(counts[gallery.key] ?: 0, status?.progress?.getInt("completed", 0) ?: 0)
                         .coerceAtMost(gallery.pages)
+                    val bytesPerSec = if (status?.state == WorkInfo.State.RUNNING) {
+                        status.progress.getLong("bytesPerSec", 0L)
+                    } else 0L
                     DownloadCard(
                         data = data,
                         work = status,
                         count = count,
+                        bytesPerSec = bytesPerSec,
                         open = { vm.openReader(gallery, offline = true) },
                         openDetail = { vm.showDetail(gallery) },
                         openArchive = { vm.showDetail(gallery, openArchive = true) },
                         pause = { vm.app.transfer.pause(gallery.key) },
-                        resume = { vm.enqueue(gallery) },
+                        resume = { startDownload(gallery) },
                         delete = { remove = gallery.key },
                         export = { ext ->
                             export = gallery.key
@@ -144,6 +149,7 @@ private fun DownloadCard(
     data: DownloadRecord,
     work: WorkInfo?,
     count: Int,
+    bytesPerSec: Long,
     open: () -> Unit,
     openDetail: () -> Unit,
     openArchive: () -> Unit,
@@ -200,10 +206,13 @@ private fun DownloadCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         StatusPill(statusLabel, pillBg, pillInk)
+                        val rateText = if (work?.state == WorkInfo.State.RUNNING) formatTransferRate(bytesPerSec) else ""
                         Text(
-                            "$count / $total 页 ($pct%)",
+                            if (rateText.isNotEmpty()) "$count / $total 页 ($pct%) · $rateText" else "$count / $total 页 ($pct%)",
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            color = colors.onSurfaceVariant
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     LinearProgressIndicator(

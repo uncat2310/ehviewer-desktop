@@ -92,6 +92,8 @@ import androidx.work.WorkInfo
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 
+internal const val EXTRA_OPEN_SECTION = "open_section"
+
 class MainActivity : ComponentActivity() {
     private val readerModel: ReaderViewModel by viewModels()
     private val _volumeEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
@@ -128,6 +130,12 @@ class MainActivity : ComponentActivity() {
             (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
 
     private fun route(intent: Intent?) {
+        if (intent?.getStringExtra(EXTRA_OPEN_SECTION) == Section.Downloads.name) {
+            readerModel.closeReader()
+            readerModel.closeDetail()
+            readerModel.navigate(Section.Downloads)
+            return
+        }
         val link = intent?.dataString?.let(::galleryAddress) ?: return
         readerModel.showDetail(Gallery(link.toString(), "画廊"))
     }

@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.io.File
 import java.io.OutputStream
@@ -29,6 +30,7 @@ class GalleryRepository(
     private val downloads: DownloadStore
 ) {
     private val metadata = File(context.cacheDir, "catalog").apply { mkdirs() }
+    private val snapshots = File(context.cacheDir, "catalog_snap").apply { mkdirs() }
     private val pictures = File(context.cacheDir, "images").apply { mkdirs() }
     private val imageLocks = List(64) { Mutex() }
     private val metadataLocks = List(32) { Mutex() }
@@ -47,12 +49,95 @@ class GalleryRepository(
     private data class RouteKey(val value: String?, val retryAt: Long = 0)
     private var lastTrim = 0L
 
-    suspend fun catalog(url: HttpUrl, fresh: Boolean = false): Catalog =
-        metadata(url, fresh, HtmlParser::catalog)
+    /** Fast JSON snapshot read (~3ms) for instant startup & Stale-While-Revalidate. */
+    suspend fun catalogSnapshot(url: HttpUrl): CatalogSnapshot? = withContext(Dispatchers.IO) {
+        val session = sessions.awaitReady()
+        val scopeKey = session.cacheKey()
+        val key = digest("$scopeKey|$url")
+        val snapFile = File(snapshots, "$key.json")
+        val now = System.currentTimeMillis()
+        val metaMinutes = preferences.state.value.metaMinutes
+        if (snapFile.isFile) {
+            val parsed = runCatching {
+                val json = JSONObject(snapFile.readText())
+                val savedAt = json.optLong("savedAt", snapFile.lastModified())
+                val catalog = Catalog.fromJson(json.getJSONObject("catalog")) ?: return@runCatching null
+                CatalogSnapshot(catalog, savedAt, isSnapshotFresh(savedAt, now, metaMinutes))
+            }.getOrNull()
+            if (parsed != null) return@withContext parsed
+            snapFile.delete()
+        }
+        // Fallback: upgrade legacy HTML cache on first launch after update.
+        val htmlFile = File(metadata, "$key.html")
+        if (htmlFile.isFile) {
+            val savedAt = htmlFile.lastModified()
+            val parsed = runCatching { HtmlParser.catalog(url, htmlFile.readText()) }.getOrNull()
+            if (parsed != null) {
+                writeCatalogSnapshot(scopeKey, url, parsed, savedAt)
+                return@withContext CatalogSnapshot(parsed, savedAt, isSnapshotFresh(savedAt, now, metaMinutes))
+            }
+        }
+        null
+    }
+
+    suspend fun catalog(url: HttpUrl, fresh: Boolean = false): Catalog {
+        val session = sessions.awaitReady()
+        val result = metadata(url, fresh, HtmlParser::catalog)
+        if (session == sessions.value) {
+            withContext(Dispatchers.IO) {
+                writeCatalogSnapshot(session.cacheKey(), url, result, System.currentTimeMillis())
+            }
+        }
+        return result
+    }
+
+    private fun writeCatalogSnapshot(scopeKey: String, url: HttpUrl, catalog: Catalog, savedAt: Long) {
+        val key = digest("$scopeKey|$url")
+        val file = File(snapshots, "$key.json")
+        val payload = JSONObject().put("savedAt", savedAt).put("catalog", catalog.toJson()).toString()
+        synchronized(diskLock) {
+            val temp = File.createTempFile("snap-", ".part", snapshots)
+            try {
+                temp.writeText(payload)
+                java.nio.file.Files.move(
+                    temp.toPath(),
+                    file.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: Exception) {
+                // Non-fatal: snapshot is a read-through optimization.
+            } finally {
+                temp.delete()
+            }
+        }
+    }
+
+    /** Returns cached detail from memory or disk (even if stale) for instant DetailsScreen rendering. */
+    suspend fun cachedDetail(gallery: Gallery, overview: Int = 0): Pair<Detail, Boolean>? = withContext(Dispatchers.IO) {
+        val session = sessions.awaitReady()
+        val root = galleryAddress(gallery.url) ?: return@withContext null
+        val key = "${session.cacheKey()}|$root|$overview"
+        val nowMono = SystemClock.elapsedRealtime()
+        details.get(key)?.let { cached ->
+            return@withContext cached.value to (cached.expires > nowMono)
+        }
+        val url = root.newBuilder().apply {
+            if (overview > 0) addQueryParameter("p", overview.toString())
+        }.build()
+        val file = File(metadata, "${digest("${session.cacheKey()}|$url")}.html")
+        if (!file.isFile) return@withContext null
+        val ttl = preferences.state.value.metaMinutes * 60_000L
+        val isFresh = ttl > 0 && (System.currentTimeMillis() - file.lastModified()) in 0 until ttl
+        val parsed = runCatching { HtmlParser.detail(url, file.readText()) }.getOrNull() ?: return@withContext null
+        if (isFresh) {
+            details.put(key, TimedDetail(parsed, nowMono + maxOf(ttl, 30_000L)))
+        }
+        parsed to isFresh
+    }
 
     suspend fun detail(gallery: Gallery, overview: Int = 0, fresh: Boolean = false): Detail {
         return withContext(Dispatchers.IO) {
-            val session = sessions.value
+            val session = sessions.awaitReady()
             val root = requireNotNull(galleryAddress(gallery.url))
             val key = "${session.cacheKey()}|$root|$overview"
             detailLocks[stripe(key, detailLocks.size)].withLock {
@@ -87,7 +172,7 @@ class GalleryRepository(
 
     private suspend fun <T> metadata(url: HttpUrl, fresh: Boolean, parse: (HttpUrl, String) -> T): T =
         withContext(Dispatchers.IO) {
-            val session = sessions.value
+            val session = sessions.awaitReady()
             val scopeKey = session.cacheKey()
             val key = digest("$scopeKey|$url")
             val file = File(metadata, "$key.html")
@@ -133,7 +218,7 @@ class GalleryRepository(
             downloads.page(gallery, number, record.quality).takeIf(File::isFile)?.let { return@withContext it }
         }
         if (offline) throw ReaderFailure("这一页尚未下载。联网后可继续下载。")
-        val session = sessions.value
+        val session = sessions.awaitReady()
         // Keep v0.1.0 disk filenames valid across upgrades.
         val key = digest("${session.member}|${session.hash}|${session.pass}|${gallery.key}|${gallery.url}|$number|$quality")
         val picture = File(pictures, "$key.image")
@@ -150,6 +235,46 @@ class GalleryRepository(
                 java.nio.file.Files.move(temp.toPath(), picture.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
                 trim()
                 picture
+            } finally {
+                temp.delete()
+            }
+        }
+    }
+
+    /**
+     * Streams a gallery page directly into the offline target file without double-writing through the read cache.
+     * Reuses an existing read-cache file if already downloaded, and returns transferred byte count.
+     */
+    suspend fun downloadPageTo(
+        gallery: Gallery,
+        number: Int,
+        quality: PictureQuality,
+        target: File
+    ): Long = withContext(Dispatchers.IO) {
+        if (target.isFile && target.length() > 0L) return@withContext 0L
+        val session = sessions.awaitReady()
+        val key = digest("${session.member}|${session.hash}|${session.pass}|${gallery.key}|${gallery.url}|$number|$quality")
+        val cached = File(pictures, "$key.image")
+        val directory = requireNotNull(target.parentFile)
+        directory.mkdirs()
+        imageLocks[stripe(key, imageLocks.size)].withLock {
+            if (target.isFile && target.length() > 0L) return@withLock 0L
+            val temp = File.createTempFile("download-", ".part", directory)
+            try {
+                if (cached.isFile && cached.length() > 0L) {
+                    cached.copyTo(temp, overwrite = true)
+                } else {
+                    val initial = pageAddress(gallery, number)
+                    val data = resolveImage(initial, gallery, number, session, reload = false)
+                    fetchWithFailover(initial, data, quality, session, temp, forceSwitch = false)
+                }
+                val bytes = temp.length()
+                java.nio.file.Files.move(
+                    temp.toPath(),
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+                bytes
             } finally {
                 temp.delete()
             }
@@ -277,11 +402,28 @@ class GalleryRepository(
         } else if (quality == PictureQuality.Original) {
             throw ReaderFailure("站点没有提供可用的原图链接。可在设置更改图片质量。")
         }
-        streamImage(data.image, session, target, if (quick) 4500 else 0)
+        streamImage(
+            data.image,
+            session,
+            target,
+            connectTimeoutMs = if (quick) 4_000 else 0,
+            readTimeoutMs = if (quick) 6_000 else 0
+        )
     }
 
-    private suspend fun streamImage(url: HttpUrl, session: Session, target: File, timeoutMillis: Long = 0) {
-        network.response(url, session, timeoutMillis = timeoutMillis) { reply ->
+    private suspend fun streamImage(
+        url: HttpUrl,
+        session: Session,
+        target: File,
+        connectTimeoutMs: Long = 0,
+        readTimeoutMs: Long = 0
+    ) {
+        network.response(
+            url,
+            session,
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs
+        ) { reply ->
             val body = requireNotNull(reply.body)
             val source = body.source()
             val prefix = source.peek().readByteArray(minOf(16, if (source.request(16)) 16 else source.buffer.size))
@@ -347,14 +489,18 @@ class GalleryRepository(
         }
     }
 
-    suspend fun favoriteOptions(gallery: Gallery) = HtmlParser.favoriteOptions(network.html(favoriteEndpoint(gallery)))
+    suspend fun favoriteOptions(gallery: Gallery): FavoriteOptions {
+        val session = sessions.awaitReady()
+        return HtmlParser.favoriteOptions(network.html(favoriteEndpoint(gallery), session = session))
+    }
 
     suspend fun updateFavorite(gallery: Gallery, slot: Int?, note: String) {
+        val session = sessions.awaitReady()
         val endpoint = favoriteEndpoint(gallery)
         val selected = if (slot != null) slot.toString() else "favdel"
         val data = FormBody.Builder().add("favcat", selected).add("favnote", note.take(200))
             .add("apply", if (slot != null) "Add to Favorites" else "Apply Changes").add("update", "1").build()
-        val result = network.html(endpoint, data)
+        val result = network.html(endpoint, data, session = session)
         if (result.isBlank() || Regex("log on|logged in|invalid gallery", RegexOption.IGNORE_CASE).containsMatchIn(result)) {
             throw ReaderFailure("云端收藏更新失败，请检查会话。")
         }
@@ -364,18 +510,21 @@ class GalleryRepository(
     }
 
     suspend fun quota(): ImageQuota {
+        val session = sessions.awaitReady()
         val url = "https://e-hentai.org/home.php".toHttpUrl()
-        return HtmlParser.parseImageQuota(network.html(url))
+        return HtmlParser.parseImageQuota(network.html(url, session = session))
     }
 
     suspend fun resetQuota(): ImageQuota {
+        val session = sessions.awaitReady()
         val url = "https://e-hentai.org/home.php".toHttpUrl()
         val form = FormBody.Builder().add("reset_imagelimit", "Reset Limit").build()
-        return HtmlParser.parseImageQuota(network.html(url, form))
+        return HtmlParser.parseImageQuota(network.html(url, form, session = session))
     }
 
     suspend fun archiveOptions(url: HttpUrl): ArchiveOptions {
-        val html = network.html(url)
+        val session = sessions.awaitReady()
+        val html = network.html(url, session = session)
         val doc = Jsoup.parse(html)
         val options = doc.select("form").mapNotNull { form ->
             val type = form.selectFirst("input[name=dltype]")?.attr("value")?.takeIf { it in setOf("org", "res") }
@@ -396,16 +545,17 @@ class GalleryRepository(
     }
 
     suspend fun archive(url: HttpUrl, option: ArchiveOption, destination: Uri) = withContext(Dispatchers.IO) {
+        val session = sessions.awaitReady()
         val temp = File.createTempFile("archive-", ".part", context.cacheDir)
         try {
             val form = FormBody.Builder().add("dltype", option.type).add("dlcheck", option.description).build()
-            val html = network.html(url, form)
+            val html = network.html(url, form, session = session)
             val raw = Jsoup.parse(html).selectFirst("#continue a[href], a[href*=/archive/]")
                 ?.attr("href") ?: Regex("""document\.location\s*=\s*["']([^"']+)["']""")
                 .find(html)?.groupValues?.get(1)?.replace("&amp;", "&")
             val download = raw?.let(url::resolve)?.newBuilder()?.setQueryParameter("start", "1")?.build()
                 ?: throw HtmlParser.pageFailure(url, html, "站点未返回下载链接，请检查归档和账户余额。")
-            network.response(download) { reply ->
+            network.response(download, session = session) { reply ->
                 val source = requireNotNull(reply.body).source()
                 val signature = source.peek().readByteArray(4)
                 if (!signature.contentEquals(byteArrayOf(80, 75, 3, 4))) {
@@ -442,7 +592,7 @@ class GalleryRepository(
     }
 
     fun cacheSize(): Long = synchronized(diskLock) {
-        listOf(metadata, pictures).sumOf { dir -> dir.listFiles().orEmpty().sumOf(File::length) }
+        listOf(metadata, snapshots, pictures).sumOf { dir -> dir.listFiles().orEmpty().sumOf(File::length) }
     }
 
     fun clearCatalogCache() = synchronized(diskLock) {
@@ -451,6 +601,7 @@ class GalleryRepository(
         pageMeta.evictAll()
         slowHosts.clear()
         metadata.listFiles().orEmpty().filter { it.extension == "html" }.forEach(File::delete)
+        snapshots.listFiles().orEmpty().filter { it.extension == "json" }.forEach(File::delete)
     }
 
     fun clearCache() = synchronized(diskLock) {

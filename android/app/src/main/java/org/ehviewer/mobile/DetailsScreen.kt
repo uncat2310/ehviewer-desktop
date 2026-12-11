@@ -101,6 +101,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
     val downloadRecord = downloads[gallery.key]
     val downloadedPages = counts[gallery.key] ?: 0
     val scope = rememberCoroutineScope()
+    val startDownload = rememberDownloadStarter(vm)
 
     var more by rememberSaveable(gallery.key) { mutableStateOf(false) }
     var commentsExpanded by rememberSaveable(gallery.key) { mutableStateOf(false) }
@@ -347,7 +348,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                                     vm.closeDetail()
                                     vm.navigate(Section.Downloads)
                                 } else {
-                                    vm.enqueue(gallery)
+                                    startDownload(gallery)
                                 }
                             },
                             enabled = gallery.pages > 0,

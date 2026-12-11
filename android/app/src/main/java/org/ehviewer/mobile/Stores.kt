@@ -5,8 +5,13 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.content.edit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import org.json.JSONObject
 import java.io.File
@@ -24,7 +29,7 @@ class PreferencesStore(context: Context) {
     private fun loadInitial(): Preferences {
         val version = prefs.getInt("prefsVersion", 1)
         val rawPrefetch = prefs.getInt("prefetch", 12).coerceIn(0, 15)
-        val rawParallel = prefs.getInt("downloadParallelism", 3).coerceIn(1, 4)
+        val rawParallel = prefs.getInt("downloadParallelism", 6).coerceIn(1, 8)
         val rawCacheMb = prefs.getInt("cacheMb", 1024).coerceIn(64, 2048)
         val rawVolumeFlip = prefs.getBoolean("volumeKeyFlip", true)
         val initial = Preferences(
@@ -34,7 +39,8 @@ class PreferencesStore(context: Context) {
             fit = enumOr(prefs.getString("fit", null), Fit.Screen),
             appearance = enumOr(prefs.getString("appearance", null), Appearance.System),
             prefetch = if (version < 2 && rawPrefetch in 1..5) 12 else rawPrefetch,
-            downloadParallelism = if (version < 2 && rawParallel <= 2) 3 else rawParallel,
+            downloadParallelism = if (version < 3 && rawParallel <= 3) 6 else rawParallel,
+            wifiOnlyDownload = prefs.getBoolean("wifiOnlyDownload", false),
             cacheMb = if (version < 2 && rawCacheMb <= 256) 1024 else rawCacheMb,
             metaMinutes = prefs.getInt("metaMinutes", 15).coerceIn(0, 120),
             proxy = prefs.getString("proxy", "").orEmpty(),
@@ -44,7 +50,7 @@ class PreferencesStore(context: Context) {
             showReaderStatus = prefs.getBoolean("showReaderStatus", true),
             autoCheckUpdates = prefs.getBoolean("autoCheckUpdates", true)
         )
-        if (version < 2) persist(initial)
+        if (version < 3) persist(initial)
         return initial
     }
 
@@ -60,7 +66,7 @@ class PreferencesStore(context: Context) {
 
     private fun persist(value: Preferences) {
         prefs.edit {
-            putInt("prefsVersion", 2)
+            putInt("prefsVersion", 3)
             putString("site", value.site.name)
             putString("mode", value.mode.name)
             putString("quality", value.quality.name)
@@ -68,6 +74,7 @@ class PreferencesStore(context: Context) {
             putString("appearance", value.appearance.name)
             putInt("prefetch", value.prefetch)
             putInt("downloadParallelism", value.downloadParallelism)
+            putBoolean("wifiOnlyDownload", value.wifiOnlyDownload)
             putInt("cacheMb", value.cacheMb)
             putInt("metaMinutes", value.metaMinutes)
             putString("proxy", value.proxy)
@@ -117,9 +124,42 @@ data class Session(val member: String = "", val hash: String = "", val pass: Str
 }
 
 class SessionStore(context: Context) {
-    private val prefs = context.getSharedPreferences("session", Context.MODE_PRIVATE)
-    @Volatile var value: Session = load()
+    private val appContext = context.applicationContext
+    private val prefs by lazy { appContext.getSharedPreferences("session", Context.MODE_PRIVATE) }
+    private val ready = CompletableDeferred<Session>()
+    private val _state = MutableStateFlow(Session())
+    val state = _state.asStateFlow()
+    @Volatile var value: Session = Session()
         private set
+    @Volatile private var preloadStarted = false
+
+    fun preload(scope: CoroutineScope) {
+        if (preloadStarted) return
+        synchronized(this) {
+            if (preloadStarted) return
+            preloadStarted = true
+        }
+        scope.launch(Dispatchers.IO) { finishLoad() }
+    }
+
+    suspend fun awaitReady(): Session {
+        if (ready.isCompleted) return value
+        if (!preloadStarted) {
+            withContext(Dispatchers.IO) { finishLoad() }
+        }
+        return ready.await()
+    }
+
+    private fun finishLoad() {
+        val decrypted = load()
+        synchronized(this) {
+            if (!ready.isCompleted) {
+                value = decrypted
+                _state.value = decrypted
+                ready.complete(decrypted)
+            }
+        }
+    }
 
     @Suppress("UseKtx") // Check commit success before updating the active session.
     @Synchronized
@@ -132,6 +172,8 @@ class SessionStore(context: Context) {
             check(prefs.edit().putString("encrypted", encoded).commit())
         } else check(prefs.edit().remove("encrypted").commit())
         value = session
+        _state.value = session
+        if (!ready.isCompleted) ready.complete(session)
     }
 
     private fun load(): Session = runCatching {
@@ -158,16 +200,39 @@ class SessionStore(context: Context) {
 }
 
 class LibraryStore(context: Context) {
-    private val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
-    private val _entries = MutableStateFlow(prefs.all.mapNotNull { (_, raw) ->
-        runCatching {
-            val json = JSONObject(raw as String)
-            val gallery = Gallery.fromJson(json.getJSONObject("gallery"))
-            if (gallery.cover.startsWith("file:///android_asset/")) null
-            else Entry(gallery, json.getInt("page"), json.getLong("timestamp"), json.getBoolean("favorite"))
-        }.getOrNull()
-    }.associateBy { it.gallery.key })
+    private val appContext = context.applicationContext
+    private val prefs by lazy { appContext.getSharedPreferences("library", Context.MODE_PRIVATE) }
+    private val _entries = MutableStateFlow<Map<String, Entry>>(emptyMap())
     val entries = _entries.asStateFlow()
+    private val ready = CompletableDeferred<Unit>()
+    @Volatile private var preloadStarted = false
+
+    fun preload(scope: CoroutineScope) {
+        if (preloadStarted) return
+        synchronized(this) {
+            if (preloadStarted) return
+            preloadStarted = true
+        }
+        scope.launch(Dispatchers.IO) { loadFromDisk() }
+    }
+
+    private fun loadFromDisk() {
+        val loaded = prefs.all.mapNotNull { (_, raw) ->
+            runCatching {
+                val json = JSONObject(raw as String)
+                val gallery = Gallery.fromJson(json.getJSONObject("gallery"))
+                if (gallery.cover.startsWith("file:///android_asset/")) null
+                else Entry(gallery, json.getInt("page"), json.getLong("timestamp"), json.getBoolean("favorite"))
+            }.getOrNull()
+        }.associateBy { it.gallery.key }
+        synchronized(this) {
+            if (!ready.isCompleted) {
+                // Keep any in-memory updates that happened before preload completed.
+                _entries.value = loaded + _entries.value
+                ready.complete(Unit)
+            }
+        }
+    }
 
     @Synchronized
     fun progress(gallery: Gallery, page: Int) {
@@ -222,17 +287,47 @@ class LibraryStore(context: Context) {
 }
 
 class DownloadStore(context: Context) {
-    private val root = File(context.filesDir, "offline").apply { mkdirs() }
-    private val prefs = context.getSharedPreferences("downloads", Context.MODE_PRIVATE)
-    private val _records = MutableStateFlow(prefs.all.mapNotNull { (_, raw) ->
-        runCatching {
-            val json = JSONObject(raw as String)
-            val gallery = Gallery.fromJson(json.getJSONObject("gallery"))
-            if (gallery.cover.startsWith("file:///android_asset/")) null
-            else DownloadRecord(gallery, enumOr(json.optString("quality"), PictureQuality.Standard))
-        }.getOrNull()
-    }.associateBy { it.gallery.key })
+    private val appContext = context.applicationContext
+    private val root by lazy { File(appContext.filesDir, "offline").apply { mkdirs() } }
+    private val prefs by lazy { appContext.getSharedPreferences("downloads", Context.MODE_PRIVATE) }
+    private val _records = MutableStateFlow<Map<String, DownloadRecord>>(emptyMap())
     val records = _records.asStateFlow()
+    private val ready = CompletableDeferred<Unit>()
+    @Volatile private var preloadStarted = false
+
+    fun preload(scope: CoroutineScope) {
+        if (preloadStarted) return
+        synchronized(this) {
+            if (preloadStarted) return
+            preloadStarted = true
+        }
+        scope.launch(Dispatchers.IO) { loadFromDisk() }
+    }
+
+    suspend fun awaitReady() {
+        if (ready.isCompleted) return
+        if (!preloadStarted) {
+            withContext(Dispatchers.IO) { loadFromDisk() }
+        }
+        ready.await()
+    }
+
+    private fun loadFromDisk() {
+        val loaded = prefs.all.mapNotNull { (_, raw) ->
+            runCatching {
+                val json = JSONObject(raw as String)
+                val gallery = Gallery.fromJson(json.getJSONObject("gallery"))
+                if (gallery.cover.startsWith("file:///android_asset/")) null
+                else DownloadRecord(gallery, enumOr(json.optString("quality"), PictureQuality.Standard))
+            }.getOrNull()
+        }.associateBy { it.gallery.key }
+        synchronized(this) {
+            if (!ready.isCompleted) {
+                _records.value = loaded + _records.value
+                ready.complete(Unit)
+            }
+        }
+    }
 
     fun page(gallery: Gallery, page: Int, quality: PictureQuality): File =
         File(File(root, "${gallery.key}/${quality.name}"), "%05d.image".format(java.util.Locale.ROOT, page))

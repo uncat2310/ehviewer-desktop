@@ -41,10 +41,10 @@ internal fun thumbnailOrigin(url: HttpUrl): String? = when {
 
 class Network(private val preferences: PreferencesStore, private val sessions: SessionStore) {
     private val dnsCache = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
-    private val pool = ConnectionPool(20, 5, TimeUnit.MINUTES)
+    private val pool = ConnectionPool(28, 5, TimeUnit.MINUTES)
     private val core = OkHttpClient.Builder()
         .connectionPool(pool)
-        .dispatcher(Dispatcher().apply { maxRequests = 40; maxRequestsPerHost = 12 })
+        .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 16 })
         .followRedirects(false).followSslRedirects(false)
         .dns(object : Dns {
             override fun lookup(hostname: String): List<InetAddress> {
@@ -57,10 +57,19 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
                 return resolved
             }
         })
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
         .build()
     @Volatile private var configured: Pair<String, OkHttpClient> = "" to core
+
+    fun prewarm(site: Site) {
+        val active = client()
+        covers()
+        if (preferences.state.value.proxy.isNotBlank()) return
+        val hosts = listOf(site.host, if (site == Site.Private) "s.exhentai.org" else "ehgt.org")
+        hosts.forEach { host -> runCatching { active.dns.lookup(host) } }
+    }
 
     @Synchronized
     fun client(): OkHttpClient {
@@ -107,7 +116,7 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
             .put("page", number).put("imgkey", imageKey).put("showkey", key)
         val payload = data.toString().toRequestBody("application/json".toMediaType())
         return response(endpoint, session, payload, allowImages = false, pageApiReferer = pageUrl,
-            timeoutMillis = 5000) { reply ->
+            callTimeoutMs = 5000) { reply ->
             HtmlParser.showPage(pageUrl, JSONObject(reply.body?.string().orEmpty()))
         }
     }
@@ -135,11 +144,20 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
         form: RequestBody? = null,
         allowImages: Boolean = true,
         pageApiReferer: HttpUrl? = null,
-        timeoutMillis: Long = 0,
+        connectTimeoutMs: Long = 0,
+        readTimeoutMs: Long = 0,
+        callTimeoutMs: Long = 0,
         consume: (Response) -> T
     ): T {
         var url = start
         var post = form
+        val baseClient = client()
+        val effectiveClient = if (connectTimeoutMs > 0 || readTimeoutMs > 0) {
+            baseClient.newBuilder().apply {
+                if (connectTimeoutMs > 0) connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+                if (readTimeoutMs > 0) readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+            }.build()
+        } else baseClient
         repeat(6) {
             val apiRequest = pageApiReferer != null && url == start && url.encodedPath == "/api.php" && post != null
             if (!apiRequest && !url.isSite() && (!allowImages || !isMediaUrl(url))) throw ReaderFailure("站点返回了无法使用的链接。")
@@ -155,8 +173,8 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
                     }
                     if (post != null && url.host == start.host) post(requireNotNull(post))
                 }.build()
-            val call = client().newCall(request)
-            if (timeoutMillis > 0) call.timeout().timeout(timeoutMillis, TimeUnit.MILLISECONDS)
+            val call = effectiveClient.newCall(request)
+            if (callTimeoutMs > 0) call.timeout().timeout(callTimeoutMs, TimeUnit.MILLISECONDS)
             val outcome = call.consume { reply ->
                 if (reply.isRedirect) {
                     if (apiRequest) throw ReaderFailure("站点暂时无法按页加载。")

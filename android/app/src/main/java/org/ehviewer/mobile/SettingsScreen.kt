@@ -393,9 +393,20 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                     InsetDivider()
                     InsetRow(
                         title = "离线下载并发数",
-                        subtitle = "原图模式下会自动限流为 1 线程以保护配额",
+                        subtitle = "标准画质并发提速；优先原图限 2 线程，严格原图限 1 线程",
                         value = "${prefs.downloadParallelism} 线程",
                         onClick = { sheet = "parallel" }
+                    )
+                    InsetDivider()
+                    InsetRow(
+                        title = "仅在 Wi-Fi 下离线下载",
+                        subtitle = "后台下载遵循系统省电调度，无下载任务时零驻留",
+                        trailing = {
+                            Switch(
+                                checked = prefs.wifiOnlyDownload,
+                                onCheckedChange = { on -> store.update { it.copy(wifiOnlyDownload = on) } }
+                            )
+                        }
                     )
                     InsetDivider()
                     InsetRow(
@@ -637,8 +648,8 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
             "parallel" -> PickerSpec(
                 "离线下载并发数",
                 prefs.downloadParallelism.toString(),
-                (1..4).map { SheetOption(it.toString(), if (it == 3) "3 线程（推荐）" else "$it 线程") }
-            ) { v -> store.update { it.copy(downloadParallelism = v.toIntOrNull() ?: 3) } }
+                listOf(2, 4, 6, 8).map { SheetOption(it.toString(), if (it == 6) "6 线程（推荐）" else "$it 线程") }
+            ) { v -> store.update { it.copy(downloadParallelism = v.toIntOrNull() ?: 6) } }
             "meta" -> PickerSpec(
                 "列表与详情缓存时长",
                 prefs.metaMinutes.toString(),
