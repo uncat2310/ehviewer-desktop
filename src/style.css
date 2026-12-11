@@ -1,5 +1,5 @@
 /*
- * EhViewer Desktop — Apple HIG + Impeccable + UI/UX Pro Max Design System
+ * CatViewer Desktop — Apple HIG + Impeccable + UI/UX Pro Max Design System
  * Content Layer: Warm archival neutral (light) / deep ink-slate (dark) — opaque, zero glass
  * Functional Layer: Cooler frosted Liquid Glass sidebar, toolbar, and detached reader capsules
  * Elevation Rule: Declared once per surface (border OR soft shadow, never both)
@@ -382,19 +382,26 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 
 .account-avatar {
   position: relative;
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   border-radius: 10px;
-  background: color-mix(in srgb, var(--accent) 12%, var(--grouped));
-  color: var(--accent);
+  background: #ffffff;
+  border: 1px solid var(--border);
   display: grid;
   place-items: center;
   flex: none;
-  transition: background-color 0.14s, color 0.14s;
+  transition: opacity 0.14s, filter 0.14s;
 }
-.account-avatar.guest {
-  background: var(--grouped);
-  color: var(--secondary);
+.account-avatar-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 9px;
+  object-fit: cover;
+  display: block;
+}
+.account-avatar.guest .account-avatar-img {
+  opacity: 0.72;
+  filter: saturate(0.45);
 }
 
 .account-status-dot {

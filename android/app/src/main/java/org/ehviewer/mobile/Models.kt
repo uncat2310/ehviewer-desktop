@@ -1,0 +1,236 @@
+package org.ehviewer.mobile
+
+import androidx.compose.runtime.Immutable
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONObject
+
+enum class Site(val host: String, val label: String) {
+    Public("e-hentai.org", "表站"),
+    Private("exhentai.org", "里站")
+}
+
+enum class Channel(val path: String, val label: String) {
+    Latest("", "最新"),
+    Popular("popular", "热门"),
+    Watched("watched", "关注"),
+    Cloud("favorites.php", "云端收藏"),
+    Top("toplist.php", "排行榜")
+}
+
+enum class ReadingMode(val label: String, val shortLabel: String) {
+    Single("单页翻页", "单页"),
+    RightToLeft("双页 · 右至左", "双页 RTL"),
+    LeftToRight("双页 · 左至右", "双页 LTR"),
+    Scroll("条漫滚动", "条漫")
+}
+
+enum class PictureQuality(val label: String, val subtitle: String) {
+    Standard("标准画质", "加载最快，节省图片配额"),
+    Preferred("优先原图", "优先加载原图，无原图时自动回退"),
+    Original("严格原图", "仅加载未重采样原图，拒绝降级")
+}
+
+enum class Appearance(val label: String) {
+    System("跟随系统"),
+    Light("浅色"),
+    Dark("深色")
+}
+
+enum class Fit(val label: String) {
+    Screen("适应屏幕"),
+    Width("适应宽度"),
+    Actual("原始比例")
+}
+
+@Immutable
+data class Preferences(
+    val site: Site = Site.Public,
+    val mode: ReadingMode = ReadingMode.Single,
+    val quality: PictureQuality = PictureQuality.Standard,
+    val fit: Fit = Fit.Screen,
+    val appearance: Appearance = Appearance.System,
+    val prefetch: Int = 12,
+    val downloadParallelism: Int = 3,
+    val cacheMb: Int = 1024,
+    val metaMinutes: Int = 15,
+    val proxy: String = "",
+    val compactCatalog: Boolean = false,
+    val tapZoneFlip: Boolean = true,
+    val volumeKeyFlip: Boolean = true,
+    val showReaderStatus: Boolean = true,
+    val autoCheckUpdates: Boolean = true
+)
+
+@Immutable
+data class Category(val name: String, val label: String, val mask: Int)
+
+val categories = listOf(
+    Category("Doujinshi", "同人志", 2),
+    Category("Manga", "漫画", 4),
+    Category("Artist CG", "画师 CG", 8),
+    Category("Game CG", "游戏 CG", 16),
+    Category("Western", "西方", 512),
+    Category("Non-H", "非 H", 256),
+    Category("Image Set", "图集", 32),
+    Category("Cosplay", "Cosplay", 64),
+    Category("Asian Porn", "亚洲", 128),
+    Category("Misc", "杂项", 1)
+)
+
+private val categoryLabelByLower: Map<String, String> = categories.associate { it.name.lowercase() to it.label }
+private val galleryTokenRegex = Regex("[0-9a-fA-F]{10}")
+
+@Immutable
+data class Gallery(
+    val url: String,
+    val title: String,
+    val cover: String = "",
+    val category: String = "",
+    val pages: Int = 0,
+    val language: String = "",
+    val rating: String = "",
+    val posted: String = "",
+    val id: String = requireNotNull(galleryAddress(url)).pathSegments[1]
+) {
+    // Computed once per instance to avoid repeated HttpUrl/Regex allocations during 120fps scrolling.
+    val key: String = requireNotNull(galleryAddress(url)).host + "_" + id
+    val categoryLabel: String = categoryLabelByLower[category.lowercase()] ?: category
+    val languageLabel: String = when (language.trim().lowercase()) {
+        "chinese" -> "中文"
+        "japanese" -> "日语"
+        "english" -> "英语"
+        "korean" -> "韩语"
+        "russian" -> "俄语"
+        "spanish" -> "西语"
+        "french" -> "法语"
+        "german" -> "德语"
+        "portuguese" -> "葡语"
+        "italian" -> "意语"
+        "vietnamese" -> "越语"
+        "thai" -> "泰语"
+        "speechless", "textless" -> "无字"
+        "text cleaned" -> "去字"
+        "not applicable", "other", "n/a" -> ""
+        else -> language
+    }
+
+    fun toJson() = JSONObject().put("url", url).put("title", title).put("cover", cover)
+        .put("category", category).put("pages", pages).put("language", language)
+        .put("rating", rating).put("posted", posted)
+
+    companion object {
+        fun fromJson(data: JSONObject) = Gallery(
+            data.getString("url"), data.getString("title"), data.optString("cover"),
+            data.optString("category"), data.optInt("pages"), data.optString("language"),
+            data.optString("rating"), data.optString("posted")
+        )
+    }
+}
+
+@Immutable
+data class Entry(val gallery: Gallery, val page: Int = 0, val timestamp: Long = 0, val favorite: Boolean = false)
+
+@Immutable
+data class Folder(val slot: Int, val label: String)
+
+@Immutable
+data class Catalog(
+    val galleries: List<Gallery>,
+    val url: HttpUrl,
+    val first: HttpUrl?,
+    val previous: HttpUrl?,
+    val next: HttpUrl?,
+    val last: HttpUrl?,
+    val folders: List<Folder>,
+    val resultCount: String
+)
+
+@Immutable
+data class Preview(val page: Int, val url: HttpUrl, val image: String = "", val sprite: Sprite? = null)
+
+@Immutable
+data class Sprite(val x: Int, val y: Int, val width: Int, val height: Int)
+
+@Immutable
+data class GalleryComment(val author: String, val posted: String, val text: String)
+
+@Immutable
+data class Detail(
+    val gallery: Gallery,
+    val originalTitle: String = "",
+    val uploader: String = "",
+    val size: String = "",
+    val favoritedCount: String = "",
+    val ratingCount: String = "",
+    val tags: Map<String, List<String>> = emptyMap(),
+    val previews: Map<Int, Preview> = emptyMap(),
+    val comments: List<GalleryComment> = emptyList(),
+    val archive: HttpUrl? = null
+)
+
+@Immutable
+data class ImagePage(val image: HttpUrl, val original: HttpUrl?, val retryKey: String?, val showKey: String? = null)
+
+@Immutable
+data class ImageQuota(
+    val mode: String, // "account" | "ip_unrestricted" | "ip_restricted"
+    val used: Int = 0,
+    val limit: Int = 0,
+    val resetCost: Int = 0,
+    val summary: String = ""
+)
+
+@Immutable
+data class ArchiveOption(val type: String, val description: String, val size: String, val cost: String)
+
+@Immutable
+data class ArchiveOptions(val url: HttpUrl, val options: List<ArchiveOption>, val balance: String)
+
+@Immutable
+data class FavoriteOptions(val folders: List<Folder>, val selected: Int?, val note: String)
+
+@Immutable
+data class DownloadRecord(val gallery: Gallery, val quality: PictureQuality)
+
+@Immutable
+data class ReaderRequest(val gallery: Gallery, val start: Int, val offline: Boolean)
+
+@Immutable
+data class CatalogRequest(
+    val site: Site,
+    val channel: Channel = Channel.Latest,
+    val query: String = "",
+    val exclude: Int = 0,
+    val folder: Int? = null,
+    val toplist: String = "15"
+) {
+    fun url(): HttpUrl = HttpUrl.Builder().scheme("https")
+        .host(if (channel == Channel.Top) Site.Public.host else site.host)
+        .addPathSegment(channel.path)
+        .apply {
+            if (query.isNotBlank()) addQueryParameter("f_search", query.trim())
+            if (exclude != 0 && channel in setOf(Channel.Latest, Channel.Watched)) {
+                addQueryParameter("f_cats", exclude.toString())
+            }
+            folder?.let { addQueryParameter("favcat", it.toString()) }
+            if (channel == Channel.Top) addQueryParameter("tl", toplist)
+        }.build()
+}
+
+fun HttpUrl.isSite(): Boolean =
+    scheme == "https" && port == 443 && username.isEmpty() && password.isEmpty() &&
+        Site.entries.any { it.host == host }
+
+fun galleryAddress(raw: String): HttpUrl? {
+    val url = raw.trim().toHttpUrlOrNull() ?: return null
+    if (!url.isSite()) return null
+    val parts = url.pathSegments.filter(String::isNotEmpty)
+    if (parts.size != 3 || parts[0] != "g" || parts[1].toLongOrNull()?.let { it > 0 } != true ||
+        !galleryTokenRegex.matches(parts[2])
+    ) return null
+    return url.newBuilder().encodedPath("/g/${parts[1]}/${parts[2]}/")
+        .query(null).fragment(null).build()
+}
+
+class ReaderFailure(message: String) : java.io.IOException(message)

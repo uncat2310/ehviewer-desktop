@@ -70,7 +70,6 @@ const ICONS: Record<string, string> = {
   cloud: '<path d="M7.5 18.5h9.2a4.3 4.3 0 0 0 .8-8.5A5.8 5.8 0 0 0 6.3 8.5 3.9 3.9 0 0 0 7.5 18.5Z"/>',
   download: '<path d="M12 3.5v11.5m0 0-3.8-3.8M12 15l3.8-3.8M4.5 16.5v2a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v4.8l3 1.8"/>',
-  user: '<circle cx="12" cy="8.5" r="3.6"/><path d="M5.2 19.5a6.8 6.8 0 0 1 13.6 0"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 0 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.2a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 0 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.2a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 0 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.2a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 0 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.2a1.6 1.6 0 0 0-1.4 1Z"/>',
   search: '<circle cx="10.5" cy="10.5" r="5.8"/><path d="m15 15 4.8 4.8"/>',
   filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
@@ -398,7 +397,7 @@ function feedParam(s: Section): string {
 
 function syncWindowTitle() {
   try {
-    void getCurrentWindow().setTitle('EhViewer Desktop');
+    void getCurrentWindow().setTitle('CatViewer Desktop');
   } catch {
     // ignore
   }
@@ -2447,7 +2446,7 @@ function renderShell(restoreScroll = false, animate = false) {
 
   const sidebarHtml = `<button type="button" class="account-header" data-action="open-settings"${view === 'settings' ? ' aria-current="page"' : ''} title="${esc(acctTooltip)}">
         <span class="account-avatar${session.logged_in ? '' : ' guest'}" aria-hidden="true">
-          ${icon('user', 16)}
+          <img class="account-avatar-img" src="${appLogoUrl}" alt="" draggable="false" />
           <span class="account-status-dot${dotClass ? ` ${dotClass}` : ''}"></span>
         </span>
         <span class="account-meta">
@@ -2473,7 +2472,7 @@ function renderShell(restoreScroll = false, animate = false) {
   const canFilterCats = view === 'front' || view === 'watched';
   const exclCount = excludedCats.size;
   const toolbarHtml = `<div class="toolbar-leading" data-tauri-drag-region>
-        <button type="button" class="brand-logo-btn" data-action="go-home" aria-label="EhViewer 首页" title="EhViewer Desktop · 返回首页">
+        <button type="button" class="brand-logo-btn" data-action="go-home" aria-label="CatViewer 首页" title="CatViewer Desktop · 返回首页">
           <img class="brand-logo-img" src="${appLogoUrl}" alt="" draggable="false" />
         </button>
         <button type="button" class="icon-btn" data-action="toggle-sidebar" aria-label="显示或隐藏侧边栏" aria-expanded="${!sidebarCollapsed}" title="切换侧边栏 (Ctrl+B)">${icon('sidebar', 17)}</button>

@@ -287,10 +287,10 @@ fn updater_url_allowlist_blocks_untrusted_hosts() {
     use crate::updater::is_allowed_update_url;
 
     assert!(is_allowed_update_url(
-        &Url::parse("https://api.github.com/repos/uncat2310/ehviewer-desktop/releases/latest").unwrap()
+        &Url::parse("https://api.github.com/repos/uncat2310/CatViewer/releases/latest").unwrap()
     ));
     assert!(is_allowed_update_url(
-        &Url::parse("https://github.com/uncat2310/ehviewer-desktop/releases/download/v1.7.0/app.exe").unwrap()
+        &Url::parse("https://github.com/uncat2310/CatViewer/releases/download/v2.0.0/app.exe").unwrap()
     ));
     assert!(is_allowed_update_url(
         &Url::parse("https://objects.githubusercontent.com/github-production-release-asset/123").unwrap()
@@ -322,14 +322,19 @@ fn updater_selects_portable_release_asset_only() {
 
     let assets = vec![
         GhAsset {
-            name: "EhViewer-Desktop_1.7.0_x64-setup.exe".into(),
-            browser_download_url: "https://github.com/uncat2310/ehviewer-desktop/releases/download/v1.7.0/EhViewer-Desktop_1.7.0_x64-setup.exe".into(),
+            name: "CatViewer-Desktop_2.0.0_x64-setup.exe".into(),
+            browser_download_url: "https://github.com/uncat2310/CatViewer/releases/download/v2.0.0/CatViewer-Desktop_2.0.0_x64-setup.exe".into(),
             size: 12_000_000,
         },
         GhAsset {
-            name: "EhViewer-Desktop_1.7.0_x64_portable.exe".into(),
-            browser_download_url: "https://github.com/uncat2310/ehviewer-desktop/releases/download/v1.7.0/EhViewer-Desktop_1.7.0_x64_portable.exe".into(),
+            name: "CatViewer-Desktop_2.0.0_x64_portable.exe".into(),
+            browser_download_url: "https://github.com/uncat2310/CatViewer/releases/download/v2.0.0/CatViewer-Desktop_2.0.0_x64_portable.exe".into(),
             size: 11_000_000,
+        },
+        GhAsset {
+            name: "CatViewer-Android_2.0.0.apk".into(),
+            browser_download_url: "https://github.com/uncat2310/CatViewer/releases/download/v2.0.0/CatViewer-Android_2.0.0.apk".into(),
+            size: 2_200_000,
         },
         GhAsset {
             name: "malicious_portable.exe".into(),
@@ -339,7 +344,7 @@ fn updater_selects_portable_release_asset_only() {
     ];
 
     let picked = select_release_asset(&assets).unwrap();
-    assert_eq!(picked.name, "EhViewer-Desktop_1.7.0_x64_portable.exe");
+    assert_eq!(picked.name, "CatViewer-Desktop_2.0.0_x64_portable.exe");
 }
 
 #[test]

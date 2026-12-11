@@ -1367,5 +1367,5 @@ fn main() {
             save_reader_page,
         ])
         .run(tauri::generate_context!())
-        .expect("failed to run EhViewer Desktop");
+        .expect("failed to run CatViewer Desktop");
 }

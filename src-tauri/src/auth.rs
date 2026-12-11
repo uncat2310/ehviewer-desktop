@@ -280,9 +280,9 @@ pub async fn start_browser_sync_server(
                     let (req_token, raw_cookie) = extract_sync_token_and_cookie(&method, &target, &headers, &body);
                     if req_token != expected_token {
                         if is_fetch {
-                            let _ = write_http_response(&mut stream, 403, "text/plain; charset=utf-8", &origin, "同步令牌无效或已过期，请在 EhViewer Desktop 中重新点击「用默认浏览器同步」。").await;
+                            let _ = write_http_response(&mut stream, 403, "text/plain; charset=utf-8", &origin, "同步令牌无效或已过期，请在 CatViewer Desktop 中重新点击「用默认浏览器同步」。").await;
                         } else {
-                            let _ = write_http_response(&mut stream, 403, "text/html; charset=utf-8", &origin, &sync_result_html(false, "同步令牌无效或已过期，请在 EhViewer Desktop 中重新点击「用默认浏览器同步」。")).await;
+                            let _ = write_http_response(&mut stream, 403, "text/html; charset=utf-8", &origin, &sync_result_html(false, "同步令牌无效或已过期，请在 CatViewer Desktop 中重新点击「用默认浏览器同步」。")).await;
                         }
                         continue;
                     }
@@ -290,9 +290,9 @@ pub async fn start_browser_sync_server(
                     match import_cookies(&config, &network, Some(raw_cookie), None, None, None).await {
                         Ok(summary) => {
                             let msg = if summary.has_igneous {
-                                "表站与里站通行证已全部同步完成！您可以返回 EhViewer Desktop 继续浏览。"
+                                "表站与里站通行证已全部同步完成！您可以返回 CatViewer Desktop 继续浏览。"
                             } else {
-                                "表站账号已同步成功！里站状态与代理提示已在 EhViewer Desktop 中显示。"
+                                "表站账号已同步成功！里站状态与代理提示已在 CatViewer Desktop 中显示。"
                             };
                             if is_fetch {
                                 let _ = write_http_response(&mut stream, 200, "text/plain; charset=utf-8", &origin, msg).await;
@@ -380,7 +380,7 @@ fn escape_html(s: &str) -> String {
 
 fn sync_result_html(ok: bool, msg: &str) -> String {
     let title = if ok {
-        "已同步到 EhViewer Desktop"
+        "已同步到 CatViewer Desktop"
     } else {
         "未能完成同步"
     };

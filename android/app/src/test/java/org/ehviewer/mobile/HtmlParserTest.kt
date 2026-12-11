@@ -1,0 +1,132 @@
+package org.ehviewer.mobile
+
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HtmlParserTest {
+    @org.junit.Test fun thumbnailRefererIsScopedToTheImageHost() {
+        org.junit.Assert.assertEquals("https://exhentai.org/", thumbnailOrigin("https://s.exhentai.org/a".toHttpUrl()))
+        org.junit.Assert.assertEquals("https://e-hentai.org/", thumbnailOrigin("https://ehgt.org/a".toHttpUrl()))
+        org.junit.Assert.assertNull(thumbnailOrigin("https://s.exhentai.org.example.org/a".toHttpUrl()))
+        org.junit.Assert.assertNull(thumbnailOrigin("http://s.exhentai.org/a".toHttpUrl()))
+    }
+
+    private val base = "https://e-hentai.org/".toHttpUrl()
+    private val gallery = "https://e-hentai.org/g/1234/aa001122bb/".toHttpUrl()
+
+    @Test fun rankingAlwaysUsesThePublicEndpoint() {
+        val request = CatalogRequest(Site.Private, Channel.Top, toplist = "13").url()
+        assertEquals("https://e-hentai.org/toplist.php?tl=13", request.toString())
+    }
+
+    @Test fun galleryLinkKeepsOnlyCanonicalSiteAndPath() {
+        assertEquals(gallery, galleryAddress("${gallery}?p=1#preview"))
+        assertNull(galleryAddress("https://e-hentai.org.example/g/1234/aa001122bb/"))
+        assertNull(galleryAddress("https://someone@e-hentai.org/g/1234/aa001122bb/"))
+        assertNull(galleryAddress("https://e-hentai.org:7331/g/1234/aa001122bb/"))
+        assertNull(galleryAddress("https://e-hentai.org/g/0/aa001122bb/"))
+    }
+
+    @Test fun catalogDecodesSearchCursorsAndFiltersExternalLinks() {
+        val source = """
+            <table class="itg"><tr><td><div class="cn">Manga</div></td>
+            <td><a href="/g/1234/aa001122bb/"><div class="glink">海边的邮局 &amp; 海图</div></a>
+            <div class="glthumb"><img data-src="https://thumbs.ehgt.org/samples/cover.jpg"></div>
+            <div class="gt" title="language:japanese"></div><div>24 pages</div></td></tr></table>
+            <a id="dnext" href="/?next=1234-0&amp;f_search=sea">Next</a>
+            <a id="dprev" href="https://example.com/">Previous</a>
+        """.trimIndent()
+        val data = HtmlParser.catalog(base, source)
+        val book = data.galleries.single()
+        assertEquals("海边的邮局 & 海图", book.title)
+        assertEquals("漫画", book.categoryLabel)
+        assertEquals("japanese", book.language)
+        assertEquals(24, book.pages)
+        assertEquals("1234-0", data.next?.queryParameter("next"))
+        assertNull(data.previous)
+    }
+
+    @Test fun catalogRecognizesEmptyResultsAndPrivateBlank() {
+        assertTrue(HtmlParser.catalog(base, "<div>No hits found</div>").galleries.isEmpty())
+        val failure = assertThrows(ReaderFailure::class.java) {
+            HtmlParser.catalog("https://exhentai.org/".toHttpUrl(), "")
+        }
+        assertTrue(failure.message.orEmpty().contains("通行证"))
+    }
+
+    @Test fun detailExtractsSpriteAndRejectsPreviewForDifferentGallery() {
+        val data = HtmlParser.detail(gallery, """
+            <h1 id="gn">海边的邮局</h1><h1 id="gj">海辺の郵便局</h1>
+            <div id="gdd"><table><tr><td>Length:</td><td>36 pages</td></tr>
+            <tr><td>Language:</td><td>Japanese TR</td></tr></table></div>
+            <div id="gd1"><div style="background:url(https://ehgt.org/covers/one.jpg)"></div></div>
+            <div id="gdt"><a href="/s/a0b1c2d3e4/1234-27"><div
+                style="width:100px;height:130px;background:url(https://ehgt.org/sheets/one.jpg) -200px -130px"></div></a>
+                <a href="/s/a0b1c2d3e4/2345-2">ignore</a></div>
+            <table id="taglist"><tr><td class="tc">language:</td><td><a>japanese</a></td></tr></table>
+        """.trimIndent())
+        assertEquals(36, data.gallery.pages)
+        assertEquals("Japanese", data.gallery.language)
+        assertEquals("海辺の郵便局", data.originalTitle)
+        assertEquals(listOf("japanese"), data.tags["language"])
+        assertEquals(Sprite(200, 130, 100, 130), data.previews.getValue(27).sprite)
+        assertFalse(data.previews.containsKey(2))
+    }
+
+    @Test fun imagePageExtractsOriginalAndNodeRetry() {
+        val image = HtmlParser.image(gallery, """
+            <img id="img" src="https://cache.hath.network/h/stream.jpg">
+            <a href="/fullimg.php?gid=1234&amp;page=2">Original</a>
+            <a onclick="return nl('retry-key')">Switch host</a>
+        """.trimIndent())
+        assertEquals("cache.hath.network", image.image.host)
+        assertEquals("2", image.original?.queryParameter("page"))
+        assertEquals("retry-key", image.retryKey)
+        assertThrows(ReaderFailure::class.java) {
+            HtmlParser.image(gallery, """<img id="img" src="https://cache.hath.network/h/509.gif">""")
+        }
+    }
+
+    @Test fun cookiesNeverLeaveTheFirstPartyHosts() {
+        val session = Session.fromCookies("ipb_member_id=42; ipb_pass_hash=abcd0123; igneous=secret123")
+        assertEquals("ipb_member_id=42; ipb_pass_hash=abcd0123", session.header(base))
+        assertTrue(session.header("https://exhentai.org/".toHttpUrl()).orEmpty().endsWith("igneous=secret123"))
+        assertNull(session.header("https://thumbs.ehgt.org/".toHttpUrl()))
+        assertNull(session.header("http://e-hentai.org/".toHttpUrl()))
+        assertThrows(ReaderFailure::class.java) {
+            Session.fromCookies("ipb_member_id=42; ipb_pass_hash=abc d")
+        }
+    }
+
+    @Test fun searchSyntaxAndCategoryMaskAreEncodedAsQueryParameters() {
+        val request = CatalogRequest(Site.Private, Channel.Watched, "language:\"japanese$\" & sea", 6)
+        assertEquals("language:\"japanese$\" & sea", request.url().queryParameter("f_search"))
+        assertEquals("6", request.url().queryParameter("f_cats"))
+        assertEquals("watched", request.url().pathSegments.single())
+    }
+
+    @Test fun imageQuotaSupportsBothIpBasedAndAccountLimits() {
+        val ipHtml = """
+            <div class="homebox"><h2>Image Limits</h2>
+            <p>You are currently using IP-based limits. No restrictions are currently in effect.</p></div>
+        """.trimIndent()
+        val ipQuota = HtmlParser.parseImageQuota(ipHtml)
+        assertEquals("ip_unrestricted", ipQuota.mode)
+
+        val accHtml = """
+            <div class="homebox"><h2>Image Limits</h2>
+            <p>You are currently at <strong>125</strong> towards a limit of <strong>5,000</strong>.
+            Reset Cost: <strong>500 GP</strong></p></div>
+        """.trimIndent()
+        val accQuota = HtmlParser.parseImageQuota(accHtml)
+        assertEquals("account", accQuota.mode)
+        assertEquals(125, accQuota.used)
+        assertEquals(5000, accQuota.limit)
+        assertEquals(500, accQuota.resetCost)
+    }
+}

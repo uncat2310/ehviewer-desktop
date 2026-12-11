@@ -35,7 +35,7 @@ pub fn sanitize_filename(name: &str) -> String {
     let trimmed = cleaned.trim().trim_matches('.');
     let mut out: String = trimmed.chars().take(96).collect();
     if out.is_empty() {
-        out = "EhViewer_Gallery".to_string();
+        out = "CatViewer_Gallery".to_string();
     }
     out
 }
@@ -176,7 +176,7 @@ pub fn export_downloaded_gallery_zip(
 
     let pages = owned_items.len();
     let info_txt = format!(
-        "Title: {title}\r\nURL: {url}\r\nGID: {gid}\r\nPages: {pages}\r\nExported by EhViewer Desktop\r\n"
+        "Title: {title}\r\nURL: {url}\r\nGID: {gid}\r\nPages: {pages}\r\nExported by CatViewer Desktop\r\n"
     );
     owned_items.push(("info.txt".to_string(), info_txt.into_bytes()));
 

@@ -24,7 +24,7 @@ use url::Url;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES_API_URL: &str =
-    "https://api.github.com/repos/uncat2310/ehviewer-desktop/releases/latest";
+    "https://api.github.com/repos/uncat2310/CatViewer/releases/latest";
 const MAX_UPDATE_BYTES: u64 = 120 * 1024 * 1024;
 const MIN_UPDATE_BYTES: u64 = 1024 * 1024;
 
@@ -155,7 +155,7 @@ pub async fn check_latest_release(network: &Network) -> Result<UpdateInfo, Strin
         .header("X-GitHub-Api-Version", "2022-11-28")
         .header(
             header::USER_AGENT,
-            format!("EhViewer-Desktop/{CURRENT_VERSION}"),
+            format!("CatViewer-Desktop/{CURRENT_VERSION}"),
         )
         .send()
         .await
@@ -196,7 +196,7 @@ pub async fn check_latest_release(network: &Network) -> Result<UpdateInfo, Strin
         .ok()
         .filter(is_allowed_update_url)
         .map(|u| u.to_string())
-        .unwrap_or_else(|| "https://github.com/uncat2310/ehviewer-desktop/releases/latest".into());
+        .unwrap_or_else(|| "https://github.com/uncat2310/CatViewer/releases/latest".into());
 
     Ok(UpdateInfo {
         current_version: CURRENT_VERSION.to_string(),
@@ -283,7 +283,7 @@ pub async fn download_and_install(
             .timeout(Duration::from_secs(180))
             .header(
                 header::USER_AGENT,
-                format!("EhViewer-Desktop/{CURRENT_VERSION}"),
+                format!("CatViewer-Desktop/{CURRENT_VERSION}"),
             )
             .send()
             .await
@@ -332,8 +332,8 @@ pub async fn download_and_install(
     } else {
         safe_ver
     };
-    let part_path = updates_dir.join(format!("EhViewer-Update-{tag}.exe.part"));
-    let final_path = updates_dir.join(format!("EhViewer-Update-{tag}.exe"));
+    let part_path = updates_dir.join(format!("CatViewer-Update-{tag}.exe.part"));
+    let final_path = updates_dir.join(format!("CatViewer-Update-{tag}.exe"));
     let _ = tokio::fs::remove_file(&part_path).await;
     let _ = tokio::fs::remove_file(&final_path).await;
 
