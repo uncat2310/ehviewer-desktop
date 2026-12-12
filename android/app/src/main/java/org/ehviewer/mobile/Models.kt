@@ -61,7 +61,8 @@ data class Preferences(
     val tapZoneFlip: Boolean = true,
     val volumeKeyFlip: Boolean = true,
     val showReaderStatus: Boolean = true,
-    val autoCheckUpdates: Boolean = true
+    val autoCheckUpdates: Boolean = true,
+    val lastShelf: String = Shelf.Cloud.name
 )
 
 @Immutable

@@ -17,7 +17,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-const val CURRENT_APP_VERSION = "2.1.1"
+const val CURRENT_APP_VERSION = "2.1.2"
 private const val RELEASES_API_URL = "https://api.github.com/repos/uncat2310/CatViewer/releases/latest"
 private const val RELEASES_PAGE_URL = "https://github.com/uncat2310/CatViewer/releases/latest"
 private const val MAX_APK_BYTES = 120L * 1024 * 1024

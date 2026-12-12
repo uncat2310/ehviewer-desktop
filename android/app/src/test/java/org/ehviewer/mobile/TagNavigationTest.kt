@@ -19,9 +19,15 @@ class TagNavigationTest {
     }
 
     @Test
-    fun versionBumpIsRecognizedAsNewerThan210ForOtaUpgrade() {
+    fun versionBumpIsRecognizedAsNewerForOtaUpgrade() {
         assertEquals(true, isNewerVersion("2.1.0", "2.1.1"))
-        assertEquals(true, isNewerVersion("2.1.0", "v2.1.1"))
-        assertEquals(false, isNewerVersion("2.1.1", "2.1.1"))
+        assertEquals(true, isNewerVersion("2.1.1", "v2.1.2"))
+        assertEquals(false, isNewerVersion("2.1.2", "2.1.2"))
+    }
+
+    @Test
+    fun cloudFavoritesIsFirstAndDefaultLibraryShelf() {
+        assertEquals(Shelf.Cloud, Shelf.entries.first())
+        assertEquals(Shelf.Cloud.name, Preferences().lastShelf)
     }
 }

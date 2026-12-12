@@ -686,7 +686,7 @@ fun ShelfScreen(
     onDockVisibilityChange: (Boolean) -> Unit = {}
 ) {
     val shelfValue by vm.shelf.collectAsStateWithLifecycle()
-    val shelf = enumOr(shelfValue, Shelf.Local)
+    val shelf = enumOr(shelfValue, Shelf.Cloud)
     val entries by vm.library.collectAsStateWithLifecycle()
     val state by vm.cloud.collectAsStateWithLifecycle()
     val prefs by vm.preferences.collectAsStateWithLifecycle()
@@ -708,6 +708,9 @@ fun ShelfScreen(
     }
 
     LaunchedEffect(shelf) { latestDockCb(false) }
+    LaunchedEffect(shelf, session.connected) {
+        if (shelf == Shelf.Cloud && session.connected) vm.ensureCloudLoaded()
+    }
 
     Column(Modifier.fillMaxSize().topSafePadding()) {
         Column(Modifier.fillMaxWidth().zIndex(2f).background(MaterialTheme.colorScheme.background)) {

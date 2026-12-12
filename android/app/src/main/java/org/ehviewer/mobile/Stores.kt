@@ -48,7 +48,8 @@ class PreferencesStore(context: Context) {
             tapZoneFlip = prefs.getBoolean("tapZoneFlip", true),
             volumeKeyFlip = if (version < 2) true else rawVolumeFlip,
             showReaderStatus = prefs.getBoolean("showReaderStatus", true),
-            autoCheckUpdates = prefs.getBoolean("autoCheckUpdates", true)
+            autoCheckUpdates = prefs.getBoolean("autoCheckUpdates", true),
+            lastShelf = enumOr(prefs.getString("lastShelf", null), Shelf.Cloud).name
         )
         if (version < 3) persist(initial)
         return initial
@@ -61,7 +62,12 @@ class PreferencesStore(context: Context) {
     }
 
     fun resetRecommended() = update { current ->
-        Preferences(site = current.site, proxy = current.proxy, compactCatalog = current.compactCatalog)
+        Preferences(
+            site = current.site,
+            proxy = current.proxy,
+            compactCatalog = current.compactCatalog,
+            lastShelf = current.lastShelf
+        )
     }
 
     private fun persist(value: Preferences) {
@@ -83,6 +89,7 @@ class PreferencesStore(context: Context) {
             putBoolean("volumeKeyFlip", value.volumeKeyFlip)
             putBoolean("showReaderStatus", value.showReaderStatus)
             putBoolean("autoCheckUpdates", value.autoCheckUpdates)
+            putString("lastShelf", value.lastShelf)
         }
     }
 }

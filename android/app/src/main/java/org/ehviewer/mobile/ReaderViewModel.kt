@@ -31,7 +31,7 @@ enum class Section(val label: String) {
 }
 
 enum class Shelf(val label: String) {
-    Local("本地收藏"), Cloud("云端收藏"), History("阅读历史")
+    Cloud("云端收藏"), Local("本地收藏"), History("阅读历史")
 }
 
 data class Load<T>(val value: T? = null, val busy: Boolean = false, val error: String? = null)
@@ -78,8 +78,10 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     val cacheBytes = MutableStateFlow<Long?>(null)
     val message = MutableStateFlow<String?>(null)
     val section: StateFlow<String> = saved.getStateFlow("section", Section.Browse.name)
-    val shelf: StateFlow<String> = saved.getStateFlow("shelf", Shelf.Local.name)
+    val shelf: StateFlow<String> = saved.getStateFlow("shelf", enumOr(preferences.value.lastShelf, Shelf.Cloud).name)
     val quality: PictureQuality get() = preferences.value.quality
+
+    private fun activeShelf(): Shelf = enumOr(shelf.value, Shelf.Cloud)
 
     private val catalogMap = linkedMapOf<CatalogRequest, BrowseState>()
     private val _browse = MutableStateFlow(
@@ -134,7 +136,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             }
         }
         updateCatalog(_browse.value.request)
-        if (saved.get<String>("shelf") == Shelf.Cloud.name && saved.get<String>("section") == Section.Library.name) {
+        if (activeShelf() == Shelf.Cloud && saved.get<String>("section") == Section.Library.name) {
             updateCatalog(_cloud.value.request)
         }
         viewModelScope.launch(Dispatchers.IO) { app.updater.cleanupStaleUpdates() }
@@ -148,7 +150,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
 
     fun navigate(target: Section) {
         saved["section"] = target.name
-        if (target == Section.Library && saved.get<String>("shelf") == Shelf.Cloud.name) {
+        if (target == Section.Library && activeShelf() == Shelf.Cloud) {
             updateCatalog(_cloud.value.request)
         }
         if (target == Section.Settings) {
@@ -159,7 +161,17 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
 
     fun selectShelf(target: Shelf) {
         saved["shelf"] = target.name
+        if (preferences.value.lastShelf != target.name) {
+            app.preferences.update { it.copy(lastShelf = target.name) }
+        }
         if (target == Shelf.Cloud) updateCatalog(_cloud.value.request)
+    }
+
+    fun ensureCloudLoaded() {
+        val current = _cloud.value
+        if (session.value.connected && current.result.value == null && !current.result.busy && current.result.error == null) {
+            updateCatalog(current.request)
+        }
     }
 
     fun setSite(site: Site) {
@@ -167,7 +179,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         _jumpHistory.value = emptyList()
         app.preferences.update { it.copy(site = site) }
         updateCatalog(_browse.value.request.copy(site = site))
-        if (saved.get<String>("shelf") == Shelf.Cloud.name) updateCatalog(_cloud.value.request.copy(site = site))
+        if (activeShelf() == Shelf.Cloud) updateCatalog(_cloud.value.request.copy(site = site))
         else _cloud.value = BrowseState(CatalogRequest(site, Channel.Cloud))
     }
 
@@ -640,12 +652,12 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     fun invalidateCatalog() {
         catalogMap.clear()
         updateCatalog(_browse.value.request, fresh = true)
-        if (saved.get<String>("shelf") == Shelf.Cloud.name) updateCatalog(_cloud.value.request, fresh = true)
+        if (activeShelf() == Shelf.Cloud) updateCatalog(_cloud.value.request, fresh = true)
     }
 
     fun invalidateCloudCatalog() {
         catalogMap.keys.removeAll { it.channel == Channel.Cloud }
-        if (saved.get<String>("shelf") == Shelf.Cloud.name || _cloud.value.result.value != null) {
+        if (activeShelf() == Shelf.Cloud || _cloud.value.result.value != null) {
             updateCatalog(_cloud.value.request, fresh = true)
         }
     }
